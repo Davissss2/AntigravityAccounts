@@ -246,6 +246,9 @@ export class AccountRepositoryImpl implements IAccountRepository {
       status: a.status,
       isActive: a.isActive,
       workflow: a.workflow,
+      ineligibleReason: a.ineligibleReason,
+      ineligibleUrl: a.ineligibleUrl,
+      manualIneligible: a.manualIneligible,
     }));
   }
 

@@ -52,22 +52,39 @@ export function renderAccountCardHtml(acc: any, effectivePreferred: string, work
   const collapseHeaderHtml = renderCollapseHeaderHtml(preferredModelData, processedModels.length, wrapperId, acc.email, i18n);
 
   const isExpired = acc.status === AccountStatus.TOKEN_EXPIRED;
+  const isIneligible = acc.status === AccountStatus.INELIGIBLE;
   const isScopeMissing = acc.status === AccountStatus.SCOPE_MISSING;
   const isError = acc.status === AccountStatus.ERROR;
-  const activeBadge = acc.isActive
-    ? `<div class="badge active-badge">${i18n.t('accounts.active')}</div>`
-    : isExpired
-      ? `<div class="badge expired-badge">${i18n.t('accounts.expired')}</div>`
-      : isScopeMissing
-        ? `<div class="badge scope-missing-badge">${i18n.t('accounts.status.scopeMissing')}</div>`
-        : isError
-          ? `<div class="badge error-badge">${i18n.t('accounts.status.error')}</div>`
-          : '';
+  const activeBadge = isIneligible
+    ? `<div class="badge ineligible-badge">${i18n.t('accounts.status.ineligible')}</div>`
+    : acc.isActive
+      ? `<div class="badge active-badge">${i18n.t('accounts.active')}</div>`
+      : isExpired
+        ? `<div class="badge expired-badge">${i18n.t('accounts.expired')}</div>`
+        : isScopeMissing
+          ? `<div class="badge scope-missing-badge">${i18n.t('accounts.status.scopeMissing')}</div>`
+          : isError
+            ? `<div class="badge error-badge">${i18n.t('accounts.status.error')}</div>`
+            : '';
 
   const expiredBannerHtml = isExpired ? `
     <div class="expired-banner">
       <span class="expired-banner-icon"><svg class="icon-svg icon-warning" style="width: 16px; height: 16px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
       <span class="expired-banner-text">${i18n.t('accounts.expiredBanner')}</span>
+    </div>
+  ` : '';
+
+  const escapeText = (val: string) =>
+    val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const ineligibleMessage = acc.ineligibleReason
+    ? escapeText(String(acc.ineligibleReason))
+    : acc.manualIneligible
+      ? i18n.t('accounts.manualIneligibleBanner')
+      : i18n.t('accounts.ineligibleBanner');
+  const ineligibleBannerHtml = isIneligible ? `
+    <div class="ineligible-banner">
+      <span class="ineligible-banner-icon"><svg class="icon-svg" style="width: 16px; height: 16px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></span>
+      <span class="ineligible-banner-text">${ineligibleMessage}</span>
     </div>
   ` : '';
 
@@ -80,23 +97,25 @@ export function renderAccountCardHtml(acc: any, effectivePreferred: string, work
 
   const cardBody = isExpired
     ? expiredBannerHtml
-    : `
-      ${scopeMissingBannerHtml}
-      ${creditsHtml}
-      <div class="models-section">
-        ${collapseHeaderHtml}
-        <div class="collapsible-wrapper" id="${wrapperId}">
-          <div class="collapsible-inner">
-            <div class="models-container">
-              ${modelsHtml}
+    : isIneligible
+      ? ineligibleBannerHtml
+      : `
+        ${scopeMissingBannerHtml}
+        ${creditsHtml}
+        <div class="models-section">
+          ${collapseHeaderHtml}
+          <div class="collapsible-wrapper" id="${wrapperId}">
+            <div class="collapsible-inner">
+              <div class="models-container">
+                ${modelsHtml}
+              </div>
             </div>
           </div>
         </div>
-      </div>
-  `;
+    `;
 
-  const actionsHtml = renderCardActionsHtml(acc, isExpired, isScopeMissing);
-  const avatarClass = isExpired || isScopeMissing ? 'avatar-expired' : '';
+  const actionsHtml = renderCardActionsHtml(acc, isExpired, isScopeMissing, isIneligible);
+  const avatarClass = isExpired || isScopeMissing || isIneligible ? 'avatar-expired' : '';
   const safeEmailId = acc.email.replace(/[@.]/g, '-');
 
   const modelBalancesMap: Record<string, number> = {};
@@ -112,9 +131,13 @@ export function renderAccountCardHtml(acc: any, effectivePreferred: string, work
   const planBadgeHtml = planMeta
     ? `<span class="plan-badge ${planMeta.cssClass}" title="${planMeta.tooltip}">${planMeta.text}</span>`
     : '';
+  const ineligibleToggleTitle = isIneligible ? i18n.t('accounts.markEligible') : i18n.t('accounts.markIneligible');
+  const ineligibleToggleIcon = isIneligible
+    ? `<svg class="icon-svg" style="width:13px; height:13px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`
+    : `<svg class="icon-svg" style="width:13px; height:13px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>`;
 
   return `
-    <div class="account-card ${acc.isActive ? 'active' : ''} ${isExpired ? 'expired' : ''} ${isScopeMissing ? 'scope-missing' : ''} ${isError ? 'error' : ''} ${acc.status === AccountStatus.DEPLETED ? 'depleted' : ''}" data-email="${acc.email}" data-name="${displayName}" data-alias="${acc.alias || ''}" data-status="${acc.status}" data-plan="${acc.plan || ''}" data-plan-label="${acc.planLabel || ''}" data-workflow="${acc.workflow || ''}" data-model-balances='${modelBalancesStr}'>
+    <div class="account-card ${acc.isActive ? 'active' : ''} ${isExpired ? 'expired' : ''} ${isIneligible ? 'ineligible' : ''} ${isScopeMissing ? 'scope-missing' : ''} ${isError ? 'error' : ''} ${acc.status === AccountStatus.DEPLETED ? 'depleted' : ''}" data-email="${acc.email}" data-name="${displayName}" data-alias="${acc.alias || ''}" data-status="${acc.status}" data-plan="${acc.plan || ''}" data-plan-label="${acc.planLabel || ''}" data-workflow="${acc.workflow || ''}" data-manual-ineligible="${acc.manualIneligible ? 'true' : 'false'}" data-model-balances='${modelBalancesStr}'>
       <div class="card-header">
         <input type="checkbox" class="card-bulk-check" data-email="${acc.email}" onclick="event.stopPropagation(); handleCardCheck(this, '${acc.email}')" />
         ${acc.avatarUrl ? `<img class="avatar ${avatarClass}" src="${acc.avatarUrl}" alt="${displayName}" />` : `<div class="avatar ${avatarClass}">${displayName.charAt(0).toUpperCase()}</div>`}
@@ -128,13 +151,16 @@ export function renderAccountCardHtml(acc: any, effectivePreferred: string, work
             <button class="btn-card-refresh" id="refresh-btn-${safeEmailId}" onclick="event.stopPropagation(); handleSingleRefresh(this, '${acc.email}')" title="${i18n.t('accounts.refreshThisAccount')}">
               <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6"/><path d="M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
             </button>
+            <button class="btn-card-ineligible ${isIneligible ? 'active' : ''}" onclick="event.stopPropagation(); sendMessage('toggleIneligible', '${acc.email}')" title="${ineligibleToggleTitle}">
+              ${ineligibleToggleIcon}
+            </button>
           </div>
           <div class="user-email-row">
             <span class="user-email-text" title="${acc.email}">${acc.email}</span>
             ${planBadgeHtml}
             ${workflowBadgeHtml}
           </div>
-          ${nextResetHtml}
+          ${isExpired || isIneligible ? '' : nextResetHtml}
         </div>
         ${activeBadge}
       </div>

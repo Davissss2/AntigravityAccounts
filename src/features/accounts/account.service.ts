@@ -92,7 +92,7 @@ export class AccountService {
   ) { }
 
   private async determineAccountStatus(
-    balanceInfo: { balances: Record<string, any>; hasError: boolean; status?: AccountStatus; isDepleted?: boolean; isAuthError?: boolean },
+    balanceInfo: { balances: Record<string, any>; hasError: boolean; status?: AccountStatus; isDepleted?: boolean; isAuthError?: boolean; isIneligible?: boolean },
     preferredModel: string | null,
     tokens?: { scopes?: string[] } | null
   ): Promise<AccountStatus> {
@@ -101,11 +101,14 @@ export class AccountService {
   }
 
   private async determineQuotaStatus(
-    balanceInfo: { balances: Record<string, any>; hasError: boolean; status?: AccountStatus; isDepleted?: boolean; isAuthError?: boolean },
+    balanceInfo: { balances: Record<string, any>; hasError: boolean; status?: AccountStatus; isDepleted?: boolean; isAuthError?: boolean; isIneligible?: boolean },
     preferredModel: string | null
   ): Promise<AccountStatus> {
     if (balanceInfo.status === AccountStatus.TOKEN_EXPIRED || balanceInfo.isAuthError) {
       return AccountStatus.TOKEN_EXPIRED;
+    }
+    if (balanceInfo.isIneligible || balanceInfo.status === AccountStatus.INELIGIBLE) {
+      return AccountStatus.INELIGIBLE;
     }
     if (balanceInfo.isDepleted || balanceInfo.status === AccountStatus.DEPLETED) {
       return AccountStatus.DEPLETED;
@@ -183,6 +186,58 @@ export class AccountService {
     tokens?: { scopes?: string[] } | null
   ): AccountStatus {
     return status;
+  }
+
+  private buildIneligibleStatusFields(
+    account: Account | null | undefined,
+    computedStatus: AccountStatus,
+    balanceInfo: { isIneligible?: boolean; ineligibleReason?: string; validationUrl?: string }
+  ): Pick<Account, 'status' | 'ineligibleReason' | 'ineligibleUrl' | 'manualIneligible'> {
+    if (balanceInfo.isIneligible || computedStatus === AccountStatus.INELIGIBLE) {
+      return {
+        status: AccountStatus.INELIGIBLE,
+        ineligibleReason: balanceInfo.ineligibleReason || account?.ineligibleReason,
+        ineligibleUrl: balanceInfo.validationUrl || account?.ineligibleUrl,
+        manualIneligible: false
+      };
+    }
+    if (account?.manualIneligible) {
+      return {
+        status: AccountStatus.INELIGIBLE,
+        ineligibleReason: account.ineligibleReason,
+        ineligibleUrl: account.ineligibleUrl,
+        manualIneligible: true
+      };
+    }
+    return {
+      status: computedStatus,
+      ineligibleReason: undefined,
+      ineligibleUrl: undefined,
+      manualIneligible: false
+    };
+  }
+
+  /**
+   * Manually quarantine or restore an account's Ineligible tag.
+   * Keeps the account stored so the user can re-check it later when Google unblocks it.
+   */
+  async setManualIneligible(email: string, markIneligible: boolean): Promise<void> {
+    const account = await this.accountRepo.getAccount(email);
+    if (!account) return;
+    if (markIneligible) {
+      await this.accountRepo.updateAccount(email, {
+        status: AccountStatus.INELIGIBLE,
+        manualIneligible: true
+      });
+    } else {
+      await this.accountRepo.updateAccount(email, {
+        status: AccountStatus.ACTIVE,
+        manualIneligible: false,
+        ineligibleReason: undefined,
+        ineligibleUrl: undefined
+      });
+    }
+    this._onAccountsChanged.fire();
   }
 
   /**
@@ -422,18 +477,35 @@ export class AccountService {
       }
       if (ctx.ineligibleReason) {
         Logger.getInstance().warn(`[Switch Pre-Check] ${email} rejected by loadCodeAssist: ${ctx.ineligibleReason}`);
+        await this.accountRepo.updateAccount(email, {
+          status: AccountStatus.INELIGIBLE,
+          ineligibleReason: ctx.ineligibleReason,
+          ineligibleUrl: ctx.validationUrl,
+          manualIneligible: false
+        });
+        this._onAccountsChanged.fire();
+
         const i18n = I18nService.getInstance();
         const actionSignIn = i18n.t('accounts.reAuthenticate');
-        const actions = ctx.validationUrl ? ['Verify in Google', actionSignIn] : [actionSignIn];
+        const actionVerify = i18n.t('accounts.verifyAccount');
+        const actions = ctx.validationUrl ? [actionVerify, actionSignIn] : [actionSignIn];
         vscode.window.showWarningMessage(
           `${email}: ${ctx.ineligibleReason}`,
           ...actions
         ).then(choice => {
-          if (choice === 'Verify in Google' && ctx.validationUrl) {
+          if (choice === actionVerify && ctx.validationUrl) {
             vscode.env.openExternal(vscode.Uri.parse(ctx.validationUrl));
           } else if (choice === actionSignIn) {
             this.reAuthenticateWorkflow(email);
           }
+        });
+        return 'error';
+      } else if (account.status === AccountStatus.INELIGIBLE && !account.manualIneligible) {
+        await this.accountRepo.updateAccount(email, {
+          status: AccountStatus.ACTIVE,
+          ineligibleReason: undefined,
+          ineligibleUrl: undefined,
+          manualIneligible: false
         });
       }
     }
@@ -1238,7 +1310,8 @@ export class AccountService {
         fast: true,
         projectId: account.projectId,
         probeModel: preferredModel ?? undefined,
-        currentPlan: account.plan
+        currentPlan: account.plan,
+        checkEligibility: account.status === AccountStatus.INELIGIBLE
       });
 
       if (balanceInfo.isAuthError && tokens.refreshToken) {
@@ -1253,7 +1326,8 @@ export class AccountService {
             fast: true,
             projectId: account.projectId,
             probeModel: preferredModel ?? undefined,
-            currentPlan: account.plan
+            currentPlan: account.plan,
+            checkEligibility: account.status === AccountStatus.INELIGIBLE
           });
         } catch (authErr) {
           Logger.getInstance().warn(`Fast token recovery failed for ${activeEmail}`);
@@ -1279,7 +1353,9 @@ export class AccountService {
       // next refresh). Keep the API values untouched.
 
       await this.ensureTokenScopes(activeEmail, tokens);
-      const newStatus = await this.determineAccountStatus(balanceInfo, preferredModel, tokens);
+      const rawStatus = await this.determineAccountStatus(balanceInfo, preferredModel, tokens);
+      const statusFields = this.buildIneligibleStatusFields(account, rawStatus, balanceInfo);
+      const newStatus = statusFields.status;
 
       const oldBalances = account.balances || {};
       const newBalances = balanceInfo.isDepleted
@@ -1287,6 +1363,7 @@ export class AccountService {
         : this.mergeBalancesPreservingResetTime(oldBalances, balanceInfo.balances);
       const hasChanged = JSON.stringify(oldBalances) !== JSON.stringify(newBalances)
         || account.status !== newStatus
+        || account.ineligibleReason !== statusFields.ineligibleReason
         || (balanceInfo.plan !== AccountPlan.UNKNOWN && balanceInfo.plan !== account.plan);
 
       await this.accountRepo.updateAccount(activeEmail, {
@@ -1294,7 +1371,7 @@ export class AccountService {
         plan: balanceInfo.plan !== AccountPlan.UNKNOWN ? balanceInfo.plan : account.plan,
         planLabel: balanceInfo.planLabel ?? account.planLabel,
         projectId: balanceInfo.projectId || account.projectId,
-        status: newStatus,
+        ...statusFields,
         lastRefreshedAt: new Date().toISOString()
       });
 
@@ -1719,7 +1796,9 @@ export class AccountService {
         // next refresh). Keep the API values untouched.
 
         await this.ensureTokenScopes(account.email, tokens);
-        const status = await this.determineAccountStatus(balanceInfo, preferredModel, tokens);
+        const rawStatus = await this.determineAccountStatus(balanceInfo, preferredModel, tokens);
+        const statusFields = this.buildIneligibleStatusFields(account, rawStatus, balanceInfo);
+        const status = statusFields.status;
 
         if (!balanceInfo.hasError) {
           successCount++;
@@ -1735,7 +1814,7 @@ export class AccountService {
           plan: balanceInfo.plan !== AccountPlan.UNKNOWN ? balanceInfo.plan : account.plan,
           planLabel: balanceInfo.planLabel ?? account.planLabel,
           projectId: balanceInfo.projectId || account.projectId,
-          status: status,
+          ...statusFields,
           lastRefreshedAt: new Date().toISOString()
         });
 
@@ -2086,7 +2165,9 @@ export class AccountService {
 
     const preferredModel = await this.accountRepo.getPreferredModel();
     await this.ensureTokenScopes(email, tokens);
-    const status = await this.determineAccountStatus(balanceInfo, preferredModel, tokens);
+    const rawStatus = await this.determineAccountStatus(balanceInfo, preferredModel, tokens);
+    const statusFields = this.buildIneligibleStatusFields(account, rawStatus, balanceInfo);
+    const status = statusFields.status;
 
     const oldBalances = account.balances || {};
     const mergedBalances = balanceInfo.isDepleted
@@ -2098,7 +2179,7 @@ export class AccountService {
       plan: balanceInfo.plan !== AccountPlan.UNKNOWN ? balanceInfo.plan : account.plan,
       planLabel: balanceInfo.planLabel ?? account.planLabel,
       projectId: balanceInfo.projectId || account.projectId,
-      status: status,
+      ...statusFields,
       lastRefreshedAt: new Date().toISOString()
     });
 
@@ -2223,13 +2304,20 @@ export class AccountService {
         try {
           const account = await this.accountRepo.getAccount(email);
           const balanceInfo = await this.balanceService.getBalanceInfo(refreshed.accessToken, {
-            projectId: account?.projectId
+            projectId: account?.projectId,
+            forcePlanRefresh: true,
+            checkEligibility: true
           });
           const preferredModel = await this.accountRepo.getPreferredModel();
-          const newStatus = await this.determineAccountStatus(balanceInfo, preferredModel, refreshed);
+          const rawStatus = await this.determineAccountStatus(balanceInfo, preferredModel, refreshed);
+          const statusFields = this.buildIneligibleStatusFields(
+            account ? { ...account, manualIneligible: false } : null,
+            rawStatus,
+            balanceInfo
+          );
           const newBalances = balanceInfo.balances;
           await this.accountRepo.updateAccount(email, {
-            status: newStatus,
+            ...statusFields,
             balances: newBalances,
             plan: balanceInfo.plan !== AccountPlan.UNKNOWN ? balanceInfo.plan : undefined,
             planLabel: balanceInfo.planLabel,

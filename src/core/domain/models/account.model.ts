@@ -78,6 +78,15 @@ export interface Account {
 
   /** Workflow / category ID this account belongs to (optional) */
   workflow?: string;
+
+  /** Exact reason returned by Google loadCodeAssist when free-tier is ineligible */
+  ineligibleReason?: string;
+
+  /** Google verification/appeal URL returned in ineligibleTiers (if any) */
+  ineligibleUrl?: string;
+
+  /** True when the user manually tagged this account as ineligible to quarantine it */
+  manualIneligible?: boolean;
 }
 
 /** Minimal data needed to create a new account after OAuth */
@@ -119,4 +128,7 @@ export interface AccountSummary {
   status: AccountStatus;
   isActive: boolean;
   workflow?: string;
+  ineligibleReason?: string;
+  ineligibleUrl?: string;
+  manualIneligible?: boolean;
 }

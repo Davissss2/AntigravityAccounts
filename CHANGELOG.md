@@ -5,6 +5,18 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.78] - 2026-11-26
+
+### Añadido y Arreglado
+- **Detección exacta de cuentas No Elegibles (`INELIGIBLE`), tarjeta dedicada y protección contra cambios rotos:**
+  - En `BalanceService` y `AccountService`: cuando Google devuelve `free-tier` en `ineligibleTiers` sin `free-tier` en `allowedTiers` (la regla exacta de `out/main.js` que dispara `"Authentication Required"`), la cuenta se marca automáticamente como `INELIGIBLE` guardando el motivo exacto (`ineligibleReason`) y el enlace de verificación (`ineligibleUrl`), incluso si `fetchAvailableModels` responde 100%.
+  - En `switchAccountWorkflow`: aborta el cambio antes de reiniciar el IDE si `loadCodeAssist` confirma que la cuenta no es elegible, evitando caer en la pantalla bloqueada de `"Authentication Required / Continue with Google"`.
+  - Auto-recuperación: al refrescar o re-autenticar una cuenta `INELIGIBLE` meses después, si Google la desbloquea vuelve automáticamente a `ACTIVE`.
+- **Tarjetas estilo `EXPIRED` para `INELIGIBLE`, cuarentena manual y barra de filtros de estado:**
+  - En `account-card.template.ts`, `account-card-actions.template.ts` y `webview.styles.ts`: borde discontinuo rojo/coral, insignia `INELIGIBLE` / `NO ELEGIBLE`, banner con el motivo real de Google, botones `Verificar` / `Re-sign in` / `Restaurar` / `Remove` (sin botón azul `Activate` para evitar clics accidentales), y botón discreto en cabecera + selección masiva (`Select`) para marcar o desmarcar cualquier cuenta manualmente en cuarentena.
+  - Nueva barra de filtros rápidos de estado (`All` / `Usable` / `Ineligible` / `Expired`) integrada con el filtro de workflow, búsqueda y botón `REFRESH` (al seleccionar `Ineligible` y pulsar `REFRESH` se escanean únicamente tus cuentas no elegibles).
+  - En `AccountsWebviewProvider.sortAccounts` y `StatusBarProvider`: cuentas `INELIGIBLE` descienden automáticamente al final junto a `EXPIRED` y se excluyen del contador de cuota sana y de la auto-rotación.
+
 ## [0.3.77] - 2026-11-26
 
 ### Arreglado

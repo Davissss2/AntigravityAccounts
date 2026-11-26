@@ -111,6 +111,7 @@ export class StatusBarProvider implements vscode.Disposable {
       || activeAccount.status === AccountStatus.ERROR
       || activeAccount.status === AccountStatus.TOKEN_EXPIRED
       || activeAccount.status === AccountStatus.SCOPE_MISSING
+      || activeAccount.status === AccountStatus.INELIGIBLE
     ) {
       this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
     } else if (activeAccount.status === AccountStatus.LOW_BALANCE) {

@@ -26,6 +26,7 @@ export interface WebviewClientScriptOptions {
   searchQuery: string;
   isRefreshing: boolean;
   activeWorkflowId?: string;
+  statusFilter?: string;
   i18n: any;
 }
 
@@ -53,6 +54,7 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
     searchQuery,
     isRefreshing,
     activeWorkflowId,
+    statusFilter,
     i18n
   } = opts;
 
@@ -198,9 +200,9 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
             const scanBtn = document.querySelector('.toolbar-scan');
             if (scanBtn) scanBtn.classList.add('loading');
 
-            // If a specific workflow is active (or search query is active), refresh only visible accounts!
-            if (currentWorkflowFilter !== 'all' || query) {
-              const visibleCards = document.querySelectorAll('.account-card:not(.workflow-hidden):not(.search-hidden)');
+            // If a workflow, status filter, or search query is active, refresh only visible accounts!
+            if (currentWorkflowFilter !== 'all' || currentStatusFilter !== 'all' || query) {
+              const visibleCards = document.querySelectorAll('.account-card:not(.workflow-hidden):not(.search-hidden):not(.status-hidden)');
               if (visibleCards.length === 0) {
                 isRefreshing = false;
                 setActionsDisabled(false);
@@ -349,7 +351,7 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
 
               if (textMatches) {
                 card.classList.remove('search-hidden');
-                if (!card.classList.contains('workflow-hidden')) {
+                if (!card.classList.contains('workflow-hidden') && !card.classList.contains('status-hidden')) {
                   visibleCount++;
                 }
               } else {
@@ -416,7 +418,7 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
 
               if (match) {
                 card.classList.remove('workflow-hidden');
-                if (!card.classList.contains('search-hidden')) {
+                if (!card.classList.contains('search-hidden') && !card.classList.contains('status-hidden')) {
                   visibleCount++;
                 }
               } else {
@@ -424,7 +426,65 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
               }
             });
 
+            updateStatusFilterCounts();
             if (noResults) noResults.style.display = (visibleCount === 0 && cards.length > 0) ? 'block' : 'none';
+          }
+
+          // ── Status Filter (All / Usable / Ineligible / Expired) ──
+          let currentStatusFilter = ${JSON.stringify(statusFilter || 'all')};
+
+          function selectStatusFilter(filter) {
+            currentStatusFilter = filter;
+            document.querySelectorAll('#statusFilterBar .status-filter-chip').forEach(chip => {
+              chip.classList.toggle('active', chip.dataset.statusFilter === filter);
+            });
+            applyStatusFilter(filter);
+            vscode.postMessage({ command: 'setStatusFilter', filter });
+          }
+
+          function applyStatusFilter(filter) {
+            const cards = document.querySelectorAll('.account-card');
+            const noResults = document.getElementById('searchNoResults');
+            let visibleCount = 0;
+            cards.forEach(card => {
+              const st = (card.dataset.status || '').toLowerCase();
+              let match = true;
+              if (filter === 'usable') {
+                match = st !== 'ineligible' && st !== 'token_expired' && st !== 'scope_missing' && st !== 'error';
+              } else if (filter === 'ineligible') {
+                match = st === 'ineligible';
+              } else if (filter === 'expired') {
+                match = st === 'token_expired' || st === 'scope_missing';
+              }
+              if (match) {
+                card.classList.remove('status-hidden');
+                if (!card.classList.contains('workflow-hidden') && !card.classList.contains('search-hidden')) {
+                  visibleCount++;
+                }
+              } else {
+                card.classList.add('status-hidden');
+              }
+            });
+            if (noResults) noResults.style.display = (visibleCount === 0 && cards.length > 0) ? 'block' : 'none';
+          }
+
+          function updateStatusFilterCounts() {
+            const wfCards = document.querySelectorAll('.account-card:not(.workflow-hidden)');
+            let usable = 0, ineligible = 0, expired = 0;
+            wfCards.forEach(card => {
+              const st = (card.dataset.status || '').toLowerCase();
+              if (st === 'ineligible') ineligible++;
+              else if (st === 'token_expired' || st === 'scope_missing') expired++;
+              else if (st !== 'error') usable++;
+            });
+            const elAll = document.getElementById('statusCountAll');
+            const elUsable = document.getElementById('statusCountUsable');
+            const elInel = document.getElementById('statusCountIneligible');
+            const elExp = document.getElementById('statusCountExpired');
+            if (elAll) elAll.textContent = String(wfCards.length);
+            if (elUsable) elUsable.textContent = String(usable);
+            if (elInel) elInel.textContent = String(ineligible);
+            if (elExp) elExp.textContent = String(expired);
           }
 
           function handleAssignWorkflow(email) {
@@ -491,7 +551,7 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
           }
 
           function selectAllBulk(select) {
-            const cards = document.querySelectorAll('.account-card:not(.workflow-hidden):not(.search-hidden)');
+            const cards = document.querySelectorAll('.account-card:not(.workflow-hidden):not(.search-hidden):not(.status-hidden)');
             cards.forEach(card => {
               const email = card.dataset.email;
               if (select) {
@@ -507,6 +567,14 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
             if (selectedBulkEmails.size === 0) return;
             vscode.postMessage({
               command: 'bulkAssignWorkflow',
+              emails: Array.from(selectedBulkEmails)
+            });
+          }
+
+          function bulkToggleIneligible() {
+            if (selectedBulkEmails.size === 0) return;
+            vscode.postMessage({
+              command: 'bulkToggleIneligible',
               emails: Array.from(selectedBulkEmails)
             });
           }
@@ -571,8 +639,9 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
                 input.focus();
               }
             }
-            // Apply initial workflow filter
+            // Apply initial workflow & status filters
             applyWorkflowFilter(currentWorkflowFilter);
+            applyStatusFilter(currentStatusFilter);
           })();
 
           // ── Cancel confirmation ──
@@ -1442,8 +1511,9 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
                     }
                   }
 
-                  // Re-apply workflow and search filters to preserve active view
+                  // Re-apply workflow, status, and search filters to preserve active view
                   applyWorkflowFilter(currentWorkflowFilter);
+                  applyStatusFilter(currentStatusFilter);
                   const sInput = document.getElementById('searchInput');
                   if (sInput && sInput.value.trim()) {
                     applySearchFilter(sInput.value);

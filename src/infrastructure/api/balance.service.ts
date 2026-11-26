@@ -30,6 +30,9 @@ export interface BalanceResult {
   isRateLimited?: boolean;
   isDepleted?: boolean;
   isAuthError?: boolean;
+  isIneligible?: boolean;
+  ineligibleReason?: string;
+  validationUrl?: string;
   status?: AccountStatus;
 }
 
@@ -64,6 +67,7 @@ export class BalanceService {
       probeModel?: string;
       currentPlan?: AccountPlan;
       forcePlanRefresh?: boolean;
+      checkEligibility?: boolean;
     }
   ): Promise<BalanceResult> {
     const result: BalanceResult = {
@@ -85,6 +89,7 @@ export class BalanceService {
     let rateLimited = false;
     const shouldResolvePlan =
       !!options?.forcePlanRefresh ||
+      !!options?.checkEligibility ||
       !options?.currentPlan ||
       options.currentPlan === AccountPlan.UNKNOWN;
 
@@ -127,6 +132,12 @@ export class BalanceService {
           }
           if (ctxRes.value.projectId) {
             result.projectId = ctxRes.value.projectId;
+          }
+          if (ctxRes.value.ineligibleReason) {
+            result.isIneligible = true;
+            result.ineligibleReason = ctxRes.value.ineligibleReason;
+            result.validationUrl = ctxRes.value.validationUrl;
+            result.status = AccountStatus.INELIGIBLE;
           }
         }
 
@@ -178,7 +189,9 @@ export class BalanceService {
           if (Object.keys(parsed.balances).length > 0) {
             result.balances = parsed.balances;
             result.isDepleted = parsed.allExhausted;
-            if (result.isDepleted) {
+            if (result.isIneligible) {
+              result.status = AccountStatus.INELIGIBLE;
+            } else if (result.isDepleted) {
               result.status = AccountStatus.DEPLETED;
             }
             Logger.getInstance().info(
@@ -214,6 +227,12 @@ export class BalanceService {
       if (context.plan && context.plan !== AccountPlan.UNKNOWN && result.plan === AccountPlan.UNKNOWN) {
         result.plan = context.plan;
         result.planLabel = context.planLabel;
+      }
+      if (context.ineligibleReason) {
+        result.isIneligible = true;
+        result.ineligibleReason = context.ineligibleReason;
+        result.validationUrl = context.validationUrl;
+        result.status = AccountStatus.INELIGIBLE;
       }
       if (!context.projectId || context.projectId === projectId) {
         break;

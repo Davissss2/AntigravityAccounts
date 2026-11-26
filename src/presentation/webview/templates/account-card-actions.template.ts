@@ -5,12 +5,35 @@
 
 import { I18nService } from '../../../i18n';
 
-export function renderCardActionsHtml(acc: any, isExpired: boolean, isScopeMissing: boolean): string {
+function escapeHtmlAttr(val: string): string {
+  return val.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export function renderCardActionsHtml(
+  acc: any,
+  isExpired: boolean,
+  isScopeMissing: boolean,
+  isIneligible: boolean = false
+): string {
   const i18n = I18nService.getInstance();
 
   if (isExpired) {
     return `
       <button class="btn btn-warning btn-reauth" onclick="sendMessage('reAuthenticate', '${acc.email}')" title="${i18n.t('accounts.reAuthenticate')}">${i18n.t('accounts.reAuthenticate')}</button>
+      <button class="btn btn-danger" onclick="sendMessage('deleteAccount', '${acc.email}')">${i18n.t('accounts.remove')}</button>
+    `;
+  }
+  if (isIneligible) {
+    const verifyBtn = acc.ineligibleUrl
+      ? `<button class="btn btn-ineligible-verify" onclick="sendMessage('openExternalUrl', '${escapeHtmlAttr(acc.ineligibleUrl)}')" title="${i18n.t('accounts.verifyAccount')}">${i18n.t('accounts.verifyAccount')}</button>`
+      : '';
+    const restoreBtn = acc.manualIneligible
+      ? `<button class="btn btn-restore-eligible" onclick="sendMessage('toggleIneligible', '${acc.email}')" title="${i18n.t('accounts.markEligible')}">${i18n.t('accounts.markEligible')}</button>`
+      : '';
+    return `
+      ${verifyBtn}
+      <button class="btn btn-warning btn-reauth" onclick="sendMessage('reAuthenticate', '${acc.email}')" title="${i18n.t('accounts.reAuthenticate')}">${i18n.t('accounts.reAuthenticate')}</button>
+      ${restoreBtn}
       <button class="btn btn-danger" onclick="sendMessage('deleteAccount', '${acc.email}')">${i18n.t('accounts.remove')}</button>
     `;
   }

@@ -1023,6 +1023,86 @@ export function getWebviewStyles(): string {
             font-size: 1.1rem;
             flex-shrink: 0;
           }
+          .account-card.ineligible {
+            border: 1px dashed rgba(239, 68, 68, 0.72);
+            opacity: 0.92;
+          }
+          .account-card.ineligible:hover {
+            border-color: rgba(239, 68, 68, 0.95);
+          }
+
+          .ineligible-badge {
+            background: rgba(239, 68, 68, 0.14);
+            color: #f87171;
+            border: 1px solid rgba(239, 68, 68, 0.35);
+            white-space: nowrap;
+            text-transform: uppercase;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+          }
+
+          .ineligible-banner {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 8px 10px;
+            margin-bottom: 12px;
+            background: rgba(239, 68, 68, 0.08);
+            border: 1px solid rgba(239, 68, 68, 0.28);
+            border-radius: 6px;
+          }
+          .ineligible-banner-icon {
+            color: #f87171;
+            flex-shrink: 0;
+            margin-top: 1px;
+          }
+          .ineligible-banner-text {
+            font-size: 0.76rem;
+            color: #fca5a5;
+            line-height: 1.4;
+            font-weight: 500;
+          }
+
+          .btn-ineligible-verify {
+            background: rgba(239, 68, 68, 0.16);
+            color: #fca5a5;
+            border: 1px solid rgba(239, 68, 68, 0.4);
+          }
+          .btn-ineligible-verify:hover {
+            background: rgba(239, 68, 68, 0.28);
+            color: #fff;
+          }
+          .btn-restore-eligible {
+            background: rgba(16, 185, 129, 0.12);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.3);
+          }
+          .btn-restore-eligible:hover {
+            background: rgba(16, 185, 129, 0.24);
+            color: #fff;
+          }
+
+          .btn-card-ineligible {
+            background: none;
+            border: none;
+            padding: 2px;
+            cursor: pointer;
+            color: var(--text-secondary);
+            opacity: 0.5;
+            display: flex;
+            align-items: center;
+            flex-shrink: 0;
+            transition: opacity 0.15s ease, color 0.15s ease;
+          }
+          .btn-card-ineligible:hover {
+            opacity: 1;
+            color: #f87171;
+          }
+          .btn-card-ineligible.active {
+            opacity: 0.9;
+            color: #34d399;
+          }
+
           .expired-banner-text {
             font-size: 0.76rem;
             color: var(--warning-color);
@@ -1872,7 +1952,75 @@ export function getWebviewStyles(): string {
               font-size: 0.71rem;
             }
           }
-          .workflow-hidden {
+          .status-filter-bar {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 5px;
+            margin: 2px 0 10px 0;
+          }
+          .status-filter-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 8px;
+            border-radius: 999px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.04);
+            color: var(--text-secondary);
+            font-size: 0.7rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s ease;
+          }
+          .status-filter-chip:hover {
+            background: rgba(255, 255, 255, 0.09);
+            color: var(--text-primary);
+          }
+          .status-filter-chip.active {
+            background: rgba(99, 102, 241, 0.22);
+            border-color: rgba(129, 140, 248, 0.55);
+            color: #e0e7ff;
+          }
+          .status-filter-chip.filter-usable.active {
+            background: rgba(16, 185, 129, 0.18);
+            border-color: rgba(52, 211, 153, 0.55);
+            color: #a7f3d0;
+          }
+          .status-filter-chip.filter-ineligible {
+            border-color: rgba(239, 68, 68, 0.25);
+          }
+          .status-filter-chip.filter-ineligible.active {
+            background: rgba(239, 68, 68, 0.22);
+            border-color: rgba(248, 113, 113, 0.65);
+            color: #fecaca;
+          }
+          .status-filter-chip.filter-expired {
+            border-color: rgba(245, 158, 11, 0.25);
+          }
+          .status-filter-chip.filter-expired.active {
+            background: rgba(245, 158, 11, 0.2);
+            border-color: rgba(251, 191, 36, 0.65);
+            color: #fde68a;
+          }
+          .status-filter-count {
+            font-size: 0.65rem;
+            opacity: 0.85;
+            padding: 0 4px;
+            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.08);
+          }
+          .btn-bulk-ineligible {
+            background: rgba(239, 68, 68, 0.16) !important;
+            border-color: rgba(239, 68, 68, 0.35) !important;
+            color: #fca5a5 !important;
+          }
+          .btn-bulk-ineligible:hover {
+            background: rgba(239, 68, 68, 0.28) !important;
+            color: #fff !important;
+          }
+          .workflow-hidden,
+          .status-hidden {
             display: none !important;
           }
         </style>

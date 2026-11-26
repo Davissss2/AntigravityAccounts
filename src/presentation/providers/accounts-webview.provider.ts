@@ -30,6 +30,7 @@ import {
   handleDeleteWorkflowInteractive,
   handleDeleteWorkflowAccounts,
   handleBulkDeleteAccounts,
+  handleBulkToggleIneligible,
 } from '../webview/handlers/workflow-actions.handler';
 
 /** Shape of an individual account inside the backup */
@@ -79,6 +80,9 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
 
   /** Current search query preserved across webview re-renders */
   private _searchQuery: string = '';
+
+  /** Current status filter tab preserved across webview re-renders */
+  private _statusFilter: 'all' | 'usable' | 'ineligible' | 'expired' = 'all';
 
   /** Active refresh progress state to preserve banner across webview re-renders/tab switches */
   private _isRefreshingProgress: {
@@ -303,6 +307,28 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
         case 'reAuthenticate':
           if (message.email) {
             await this.accountService.reAuthenticateWorkflow(message.email);
+          }
+          break;
+        case 'toggleIneligible':
+          if (message.email) {
+            const acc = await this.accountRepo.getAccount(message.email);
+            if (acc) {
+              const markIneligible = acc.status !== AccountStatus.INELIGIBLE;
+              await this.accountService.setManualIneligible(message.email, markIneligible);
+              await this.refresh();
+            }
+          }
+          break;
+        case 'openExternalUrl': {
+          const targetUrl = typeof message.url === 'string' ? message.url : message.email;
+          if (typeof targetUrl === 'string' && /^https:\/\//i.test(targetUrl)) {
+            await vscode.env.openExternal(vscode.Uri.parse(targetUrl));
+          }
+          break;
+        }
+        case 'setStatusFilter':
+          if (['all', 'usable', 'ineligible', 'expired'].includes(message.filter)) {
+            this._statusFilter = message.filter;
           }
           break;
         case 'refreshAccounts':
@@ -703,6 +729,17 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
         case 'bulkDeleteAccounts': {
           if (message.emails && Array.isArray(message.emails) && message.emails.length > 0) {
             await handleBulkDeleteAccounts(
+              this.accountRepo,
+              this.accountService,
+              message.emails,
+              () => this.refresh()
+            );
+          }
+          break;
+        }
+        case 'bulkToggleIneligible': {
+          if (message.emails && Array.isArray(message.emails) && message.emails.length > 0) {
+            await handleBulkToggleIneligible(
               this.accountRepo,
               this.accountService,
               message.emails,
@@ -1975,6 +2012,40 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       </div>
     `;
 
+    // Status Filter Bar (All / Usable / Ineligible / Expired)
+    const ineligibleCount = accounts.filter(a => a.status === AccountStatus.INELIGIBLE).length;
+    const expiredCount = accounts.filter(a => a.status === AccountStatus.TOKEN_EXPIRED || a.status === AccountStatus.SCOPE_MISSING).length;
+    const usableCount = accounts.filter(a =>
+      a.status !== AccountStatus.INELIGIBLE
+      && a.status !== AccountStatus.TOKEN_EXPIRED
+      && a.status !== AccountStatus.SCOPE_MISSING
+      && a.status !== AccountStatus.ERROR
+    ).length;
+    if (this._statusFilter === 'expired' && expiredCount === 0) {
+      this._statusFilter = 'all';
+    }
+    const statusFilterBarHtml = accounts.length > 0 ? `
+      <div class="status-filter-bar" id="statusFilterBar">
+        <button type="button" class="status-filter-chip ${this._statusFilter === 'all' ? 'active' : ''}" data-status-filter="all" onclick="selectStatusFilter('all')">
+          <span>${i18n.t('accounts.statusFilter.all')}</span>
+          <span class="status-filter-count" id="statusCountAll">${totalAccounts}</span>
+        </button>
+        <button type="button" class="status-filter-chip filter-usable ${this._statusFilter === 'usable' ? 'active' : ''}" data-status-filter="usable" onclick="selectStatusFilter('usable')">
+          <span>${i18n.t('accounts.statusFilter.usable')}</span>
+          <span class="status-filter-count" id="statusCountUsable">${usableCount}</span>
+        </button>
+        <button type="button" class="status-filter-chip filter-ineligible ${this._statusFilter === 'ineligible' ? 'active' : ''}" data-status-filter="ineligible" onclick="selectStatusFilter('ineligible')">
+          <span>${i18n.t('accounts.statusFilter.ineligible')}</span>
+          <span class="status-filter-count" id="statusCountIneligible">${ineligibleCount}</span>
+        </button>
+        ${expiredCount > 0 ? `
+        <button type="button" class="status-filter-chip filter-expired ${this._statusFilter === 'expired' ? 'active' : ''}" data-status-filter="expired" onclick="selectStatusFilter('expired')">
+          <span>${i18n.t('accounts.statusFilter.expired')}</span>
+          <span class="status-filter-count" id="statusCountExpired">${expiredCount}</span>
+        </button>` : ''}
+      </div>
+    ` : '';
+
     const stylesHtml = getWebviewStyles();
     const modalsHtml = getModalsHtml({
       i18n,
@@ -2018,6 +2089,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       searchQuery: this._searchQuery,
       isRefreshing: this._isRefreshingProgress.isRefreshing,
       activeWorkflowId: activeWorkflowId ?? undefined,
+      statusFilter: this._statusFilter,
       i18n
     });
 
@@ -2116,6 +2188,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
         </div>` : ''}
 
         ${accounts.length > 0 || this._workflows.length > 0 ? workflowBarHtml : ''}
+        ${statusFilterBarHtml}
 
         <div id="accounts-list">
           <!-- Refresh Progress Banner -->
@@ -2163,6 +2236,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
             <button type="button" class="btn-bulk-action" onclick="selectAllBulk(true)">${i18n.t('workflows.all')}</button>
             <button type="button" class="btn-bulk-action" onclick="selectAllBulk(false)">✕</button>
             <button type="button" class="btn-bulk-action btn-bulk-primary" onclick="bulkAssignWorkflow()">${i18n.t('workflows.bulkAssign')}</button>
+            <button type="button" class="btn-bulk-action btn-bulk-ineligible" onclick="bulkToggleIneligible()" title="${i18n.t('accounts.bulkIneligibleTooltip')}">${i18n.t('accounts.status.ineligible')}</button>
             <button type="button" class="btn-bulk-action btn-bulk-export" onclick="bulkExportSelected()" title="${i18n.t('workflows.bulkExport')}">
               <svg style="width:12px; height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             </button>
@@ -2289,7 +2363,8 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
     const isDeadAccount = (acc: any): boolean =>
       acc.status === AccountStatus.TOKEN_EXPIRED
       || acc.status === AccountStatus.ERROR
-      || acc.status === AccountStatus.SCOPE_MISSING;
+      || acc.status === AccountStatus.SCOPE_MISSING
+      || acc.status === AccountStatus.INELIGIBLE;
 
     /** Models the panel actually prints on the card (same filters as renderAccountCard). */
     const isDisplayableModel = (key: string): boolean => {
@@ -2378,8 +2453,9 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
         case AccountStatus.DEPLETED: return 2;
         case AccountStatus.SCOPE_MISSING: return 3;
         case AccountStatus.TOKEN_EXPIRED: return 4;
-        case AccountStatus.ERROR: return 5;
-        default: return 6;
+        case AccountStatus.INELIGIBLE: return 5;
+        case AccountStatus.ERROR: return 6;
+        default: return 7;
       }
     };
 

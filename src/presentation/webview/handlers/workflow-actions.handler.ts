@@ -234,3 +234,33 @@ export async function handleBulkDeleteAccounts(
   );
   return true;
 }
+
+export async function handleBulkToggleIneligible(
+  accountRepo: IAccountRepository,
+  accountService: AccountService,
+  emails: string[],
+  refresh: () => Promise<void>
+): Promise<void> {
+  if (!emails.length) return;
+  const i18n = I18nService.getInstance();
+  const allAccounts = await accountRepo.getAllAccounts();
+  const targetSet = new Set(emails.map(e => e.toLowerCase()));
+  const matched = allAccounts.filter(a => targetSet.has(a.email.toLowerCase()));
+  if (!matched.length) return;
+
+  const allAlreadyIneligible = matched.every(a => a.status === 'ineligible');
+  const markIneligible = !allAlreadyIneligible;
+
+  for (const acc of matched) {
+    await accountService.setManualIneligible(acc.email, markIneligible);
+  }
+  await refresh();
+  Logger.getInstance().info(
+    `Bulk ${markIneligible ? 'marked as ineligible' : 'restored as eligible'} ${matched.length} account(s).`
+  );
+  vscode.window.showInformationMessage(
+    markIneligible
+      ? i18n.t('accounts.bulkMarkedIneligible', { count: matched.length })
+      : i18n.t('accounts.bulkRestoredEligible', { count: matched.length })
+  );
+}
