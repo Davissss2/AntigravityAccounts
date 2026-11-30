@@ -359,6 +359,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
           const nextVal = !current;
           await config.update('autoRotateEnabled', nextVal, vscode.ConfigurationTarget.Global);
           Logger.getInstance().info(`Auto-switch toggled to: ${nextVal}`);
+          this.accountService.emitAccountsChanged();
           vscode.window.showInformationMessage(
             nextVal ? i18n.t('settings.autoSwitchEnabled') : i18n.t('settings.autoSwitchDisabled')
           );

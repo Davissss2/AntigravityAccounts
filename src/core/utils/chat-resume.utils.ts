@@ -1,27 +1,25 @@
 /**
  * Chat Resume Utilities
  *
- * Enables seamless AI workflow continuity when an account runs out of quota.
- * Restores chat sessions upon window relaunch and sends "continua" if interrupted by quota exhaustion.
+ * Detects active AI conversations across workspaces/WAL/transcripts and coordinates
+ * multi-window session restoration after account rotation.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as vscode from 'vscode';
 import { Logger } from './logger';
-import { ExtensionConfig } from '../config/extension.config';
 import {
   getDataRoots,
   normalizeWorkspacePath,
   getCurrentWorkspacePath,
   conversationBelongsToWorkspace,
-  checkConversationExists
+  checkConversationExists,
+  getConversationWalMtimeMs,
+  hasRecentWalQuotaError
 } from './chat-wal.utils';
 import { inspectTranscriptTail, isRunStillOpen } from './chat-transcript.utils';
-import {
-  ChatPeerUtils,
-  PendingResumeData
-} from './chat-peer.utils';
+import { ChatPeerUtils, PendingResumeData } from './chat-peer.utils';
+import { executePendingChatResume } from './chat-command-runner.utils';
 
 export { PendingResumeData } from './chat-peer.utils';
 
@@ -30,6 +28,18 @@ export interface RecentChatActivityResult {
   isQuotaError: boolean;
   elapsedSec: number;
   conversationId?: string;
+  activeModel?: string;
+  errorSignature?: string;
+  lastActivityMs: number;
+}
+
+export interface BuildSessionsOptions {
+  prompt: string;
+  targetEmail: string;
+  reason: 'depleted' | 'manual';
+  timeoutSec?: number;
+  forceWorkingConversationId?: string;
+  forceChatResume?: boolean;
 }
 
 export class ChatResumeUtils {
@@ -39,6 +49,7 @@ export class ChatResumeUtils {
   static collectWindowTargets = ChatPeerUtils.collectWindowTargets.bind(ChatPeerUtils);
   static savePendingSessions = ChatPeerUtils.savePendingSessions.bind(ChatPeerUtils);
   static claimPendingResumeForWorkspace = ChatPeerUtils.claimPendingResumeForWorkspace.bind(ChatPeerUtils);
+  static executePendingResume = executePendingChatResume;
 
   static savePendingResume(storageDir: string, data: PendingResumeData): void {
     ChatPeerUtils.savePendingSessions(storageDir, [data]);
@@ -58,9 +69,14 @@ export class ChatResumeUtils {
   }
 
   static detectRecentChatActivity(timeoutSec: number = 90, workspaceOverride?: string | null): RecentChatActivityResult {
-    const empty: RecentChatActivityResult = { wasWorking: false, isQuotaError: false, elapsedSec: Infinity };
+    const empty: RecentChatActivityResult = {
+      wasWorking: false,
+      isQuotaError: false,
+      elapsedSec: Infinity,
+      lastActivityMs: 0
+    };
     try {
-      const candidates: Array<{ mtime: number; id: string; transcript: string }> = [];
+      const candidates: Array<{ mtime: number; transcriptMtime: number; walMtime: number; id: string; transcript: string }> = [];
 
       for (const root of getDataRoots()) {
         const brainDir = path.join(root, 'brain');
@@ -71,16 +87,29 @@ export class ChatResumeUtils {
           continue;
         }
         for (const entry of entries) {
-          if (!entry.isDirectory() || entry.name === 'tempmediaStorage') continue;
+          if (!entry.isDirectory() || entry.name === 'tempmediaStorage') {
+            continue;
+          }
           const transcriptPath = path.join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl');
           try {
             const stat = fs.statSync(transcriptPath);
-            candidates.push({ mtime: stat.mtimeMs, id: entry.name, transcript: transcriptPath });
-          } catch {}
+            const walMtime = getConversationWalMtimeMs(entry.name);
+            candidates.push({
+              mtime: Math.max(stat.mtimeMs, walMtime),
+              transcriptMtime: stat.mtimeMs,
+              walMtime,
+              id: entry.name,
+              transcript: transcriptPath
+            });
+          } catch {
+            // transcript not created yet
+          }
         }
       }
 
-      if (candidates.length === 0) return empty;
+      if (candidates.length === 0) {
+        return empty;
+      }
       candidates.sort((a, b) => b.mtime - a.mtime);
 
       const explicit = workspaceOverride !== undefined && workspaceOverride !== null;
@@ -95,45 +124,73 @@ export class ChatResumeUtils {
 
       if (!belongs) {
         Logger.getInstance().info(`[ChatResume] Newest conversation ${chosen.id} belongs to another workspace.`);
-        if (explicit) return empty;
+        if (explicit) {
+          return empty;
+        }
       }
 
       const now = Date.now();
       const elapsedSec = Math.max(0, Math.round((now - latestMtime) / 1000));
-      const { isQuotaError, runStillOpen } = inspectTranscriptTail(chosen.transcript);
+      const tail = inspectTranscriptTail(chosen.transcript);
+
+      const walWindowMs = Math.max(120_000, timeoutSec * 1000);
+      let isQuotaError = tail.isQuotaError;
+      let errorSignature = tail.errorSignature ? `${chosen.id}:${tail.errorSignature}` : undefined;
+      if (!isQuotaError && now - chosen.walMtime <= walWindowMs) {
+        const walCheck = hasRecentWalQuotaError(chosen.id, walWindowMs);
+        if (walCheck.found) {
+          isQuotaError = true;
+          errorSignature = walCheck.signature;
+        }
+      }
 
       const recentlyActive = now - latestMtime <= Math.max(10 * 60_000, timeoutSec * 1000);
-      const wasWorking = isQuotaError || (runStillOpen && recentlyActive);
+      const walAheadOfTranscript =
+        chosen.walMtime > chosen.transcriptMtime + 1500 && now - chosen.walMtime <= timeoutSec * 1000;
+      const wasWorking = (isQuotaError && recentlyActive) || (tail.runStillOpen && recentlyActive) || walAheadOfTranscript;
 
-      Logger.getInstance().info(
-        `[ChatResume] Detected AI chat activity: conversation=${latestConversationId}, elapsed=${elapsedSec}s, isQuotaError=${isQuotaError}, runStillOpen=${runStillOpen}, wasWorking=${wasWorking}`
+      Logger.getInstance().debug(
+        `[ChatResume] Activity: conv=${latestConversationId || '-'}, model=${tail.lastModel || '-'}, elapsed=${elapsedSec}s, isQuotaError=${isQuotaError}, runStillOpen=${tail.runStillOpen}, walAhead=${walAheadOfTranscript}, wasWorking=${wasWorking}`
       );
 
-      return { wasWorking, isQuotaError, elapsedSec, conversationId: latestConversationId };
-    } catch (err: any) {
+      return {
+        wasWorking,
+        isQuotaError,
+        elapsedSec,
+        conversationId: latestConversationId,
+        activeModel: tail.lastModel,
+        errorSignature,
+        lastActivityMs: latestMtime
+      };
+    } catch (err: unknown) {
       Logger.getInstance().debug('[ChatResume] Error detecting chat activity', err);
       return empty;
     }
   }
 
-  static buildSessionsForOpenWindows(
-    storageDir: string,
-    options: { prompt: string; targetEmail: string; reason: 'depleted' | 'manual'; timeoutSec?: number }
-  ): PendingResumeData[] {
+  static buildSessionsForOpenWindows(storageDir: string, options: BuildSessionsOptions): PendingResumeData[] {
     const targets = ChatPeerUtils.collectWindowTargets(storageDir);
     const now = Date.now();
-    return targets.map(target => {
-      const workspaceForChats = target.toLowerCase().endsWith('.code-workspace') ? path.dirname(target) : target;
+    const effectiveTargets: Array<string | undefined> = targets.length > 0 ? targets : [undefined];
+
+    return effectiveTargets.map(target => {
+      const workspaceForChats = target && target.toLowerCase().endsWith('.code-workspace') ? path.dirname(target) : target;
       const activity = this.detectRecentChatActivity(options.timeoutSec ?? 90, workspaceForChats);
-      const wasWorking = options.reason === 'depleted' && (activity.wasWorking || activity.isQuotaError);
+      const conversationId =
+        activity.conversationId || (effectiveTargets.length === 1 ? options.forceWorkingConversationId : undefined);
+      const forcedMatch =
+        options.reason === 'depleted' &&
+        (!!options.forceChatResume || (!!options.forceWorkingConversationId && conversationId === options.forceWorkingConversationId));
+      const wasWorking = options.reason === 'depleted' && (activity.wasWorking || activity.isQuotaError || forcedMatch);
       return {
         reason: options.reason,
         wasWorking,
         prompt: options.prompt,
         targetEmail: options.targetEmail,
         timestamp: now,
-        conversationId: activity.conversationId,
-        workspace: target
+        conversationId,
+        workspace: target,
+        activeModel: activity.activeModel
       };
     });
   }
@@ -153,16 +210,14 @@ export class ChatResumeUtils {
           continue;
         }
         for (const entry of entries) {
-          if (!entry.isFile() || !entry.name.endsWith('.db')) continue;
-          const id = entry.name.slice(0, -'.db'.length);
-          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) continue;
-
-          let live = 0;
-          for (const file of [path.join(convDir, entry.name), path.join(convDir, `${entry.name}-wal`)]) {
-            try {
-              live = Math.max(live, fs.statSync(file).mtimeMs);
-            } catch {}
+          if (!entry.isFile() || !entry.name.endsWith('.db')) {
+            continue;
           }
+          const id = entry.name.slice(0, -'.db'.length);
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+            continue;
+          }
+          const live = getConversationWalMtimeMs(id);
           if (live > 0 && now - live <= maxAgeMs) {
             candidates.push({ id, live });
           }
@@ -183,107 +238,5 @@ export class ChatResumeUtils {
 
   static conversationExists(id?: string): boolean {
     return checkConversationExists(id);
-  }
-
-  private static async commandExists(id: string): Promise<boolean> {
-    try {
-      const commands = await vscode.commands.getCommands(true);
-      return Array.isArray(commands) && commands.includes(id);
-    } catch {
-      return false;
-    }
-  }
-
-  private static async runIfAvailable(id: string, ...args: unknown[]): Promise<boolean> {
-    if (!(await this.commandExists(id))) {
-      Logger.getInstance().warn(`[ChatResume] Command "${id}" is not registered in this Antigravity build; skipped.`);
-      return false;
-    }
-    await vscode.commands.executeCommand(id, ...args);
-    return true;
-  }
-
-  private static isRetryableIframeError(err: any): boolean {
-    const msg = `${err?.rawMessage || ''} ${err?.message || ''} ${String(err || '')}`.toLowerCase();
-    return msg.includes('not implemented') || msg.includes('not_found') || msg.includes('lexical editor') || err?.code === 5;
-  }
-
-  private static async runWithRetry(id: string, args: unknown[], maxAttempts: number, delayMs: number): Promise<boolean> {
-    const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        if (await this.runIfAvailable(id, ...args)) return true;
-        if (attempt < maxAttempts) await wait(delayMs);
-      } catch (err: any) {
-        if (!this.isRetryableIframeError(err) || attempt === maxAttempts) throw err;
-        Logger.getInstance().debug(`[ChatResume] "${id}" iframe not ready (attempt ${attempt}/${maxAttempts}), retrying...`);
-        await wait(delayMs);
-      }
-    }
-    return false;
-  }
-
-  static async executePendingResume(data: PendingResumeData): Promise<void> {
-    const config = ExtensionConfig.getInstance();
-    if (!config.isAutoResumeChatEnabled()) {
-      Logger.getInstance().info('[ChatResume] Auto-resume disabled by configuration; nothing to do.');
-      return;
-    }
-
-    const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-
-    try {
-      const agy = vscode.extensions.getExtension('google.google-antigravity')
-        || vscode.extensions.getExtension('google.antigravity');
-      if (agy && !agy.isActive) {
-        await Promise.race([agy.activate(), wait(20000)]).catch(() => undefined);
-      }
-      await wait(4500);
-
-      // Focus the Antigravity panel first so the Jetski webview iframe mounts its RPC handlers.
-      try {
-        if (await this.runIfAvailable('antigravity.panel.focus')) {
-          Logger.getInstance().info('[ChatResume] Agent panel focused.');
-        }
-      } catch (focusErr) {
-        Logger.getInstance().debug('[ChatResume] antigravity.panel.focus failed', focusErr);
-      }
-      await wait(1200);
-
-      if (data.conversationId && this.conversationExists(data.conversationId)) {
-        try {
-          const opened = await this.runWithRetry('antigravity.openConversation', [data.conversationId], 6, 2000);
-          if (opened) {
-            Logger.getInstance().info(`[ChatResume] Reopened conversation ${data.conversationId}.`);
-          }
-        } catch (openErr) {
-          Logger.getInstance().warn('[ChatResume] antigravity.openConversation failed', openErr);
-        }
-        await wait(1500);
-      } else {
-        Logger.getInstance().info('[ChatResume] No verified conversation to reopen; keeping the panel as is.');
-      }
-
-      if (data.reason === 'depleted' && data.wasWorking && data.prompt) {
-        try {
-          const wrote = await this.runWithRetry('antigravity.addContext', [data.prompt], 8, 2500);
-          await wait(800);
-          const sent = wrote ? await this.runWithRetry('antigravity.triggerSend', [], 4, 1500) : false;
-          if (sent) {
-            Logger.getInstance().info(`[ChatResume] Wrote "${data.prompt}" and sent it to the interrupted agent.`);
-          } else {
-            Logger.getInstance().warn('[ChatResume] Could not resume the interrupted agent: chat commands unavailable.');
-          }
-        } catch (sendErr) {
-          Logger.getInstance().warn('[ChatResume] Could not resume the interrupted agent', sendErr);
-        }
-      } else {
-        Logger.getInstance().info(
-          `[ChatResume] Conversation reopened without sending (reason=${data.reason}, wasWorking=${data.wasWorking}).`
-        );
-      }
-    } catch (err: any) {
-      Logger.getInstance().error('[ChatResume] Error executing pending chat resume', err);
-    }
   }
 }

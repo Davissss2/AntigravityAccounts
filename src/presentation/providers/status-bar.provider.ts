@@ -13,6 +13,7 @@ import { AccountStatus } from '../../core/domain/models/account.model';
 import { AccountService } from '../../features/accounts/account.service';
 import { getFriendlyModelName, getModelBalanceEntry } from '../../core/utils/model.utils';
 import { isEmailMatch } from '../../core/utils/account.utils';
+import { ExtensionConfig } from '../../core/config/extension.config';
 
 export class StatusBarProvider implements vscode.Disposable {
   private statusBarItem: vscode.StatusBarItem;
@@ -87,23 +88,28 @@ export class StatusBarProvider implements vscode.Disposable {
       creditsText = allValues.map(v => v.toLocaleString()).join('/');
     }
     
-    this.statusBarItem.text = `$(hubot) ${displayName} | 💰 ${creditsText}`;
+    const config = ExtensionConfig.getInstance();
+    const autoRotateOn = config.isAutoRotateEnabled();
+    const autoResumeOn = config.isAutoResumeChatEnabled();
+    const rotateBadge = autoRotateOn ? ' $(sync)' : '';
+    this.statusBarItem.text = `$(hubot) ${displayName} | ${creditsText}${rotateBadge}`;
     
     // Build detailed tooltip with filtered models and credits
     let balancesTooltip = 'No balance data';
     if (models.length > 0 || credits.length > 0) {
       const lines: string[] = [];
       for (const c of credits) {
-        lines.push(`💳 ${c.key}: ${c.value.toLocaleString()}`);
+        lines.push(`${c.key}: ${c.value.toLocaleString()}`);
       }
       for (const m of models) {
         const resetInfo = m.resetTime ? ` (reset: ${new Date(m.resetTime).toLocaleDateString()})` : '';
-        lines.push(`🤖 ${m.key}: ${m.value}%${resetInfo}`);
+        lines.push(`${m.key}: ${m.value}%${resetInfo}`);
       }
       balancesTooltip = lines.join('\n');
     }
-      
-    this.statusBarItem.tooltip = `${activeAccount.email}\n${balancesTooltip}\n\n${i18n.t('statusBar.tooltip')}`;
+
+    const autoStatusLine = `Auto-Rotate: ${autoRotateOn ? 'ON' : 'OFF'} | Auto-Resume Chat: ${autoResumeOn ? 'ON' : 'OFF'}`;
+    this.statusBarItem.tooltip = `${activeAccount.email}\n${balancesTooltip}\n${autoStatusLine}\n\n${i18n.t('statusBar.tooltip')}`;
 
     // Apply color coding based on health status
     if (

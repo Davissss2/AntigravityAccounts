@@ -157,7 +157,7 @@ export class ExtensionConfig {
    * Whether to automatically restore the chat session and continue generation after depletion switch.
    */
   isAutoResumeChatEnabled(): boolean {
-    return this.getConfig().get<boolean>('autoResumeChat', false);
+    return this.getConfig().get<boolean>('autoResumeChat', true);
   }
 
   /**

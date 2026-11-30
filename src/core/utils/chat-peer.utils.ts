@@ -17,6 +17,7 @@ export interface PendingResumeData {
   timestamp: number;
   conversationId?: string;
   workspace?: string;
+  activeModel?: string;
 }
 
 export const RESUME_FILENAME = '.pending-chat-resume.json';
@@ -28,10 +29,16 @@ export class ChatPeerUtils {
   static windowTarget(): string | null {
     try {
       const workspaceFile = vscode.workspace.workspaceFile;
-      if (workspaceFile && workspaceFile.scheme === 'file') return workspaceFile.fsPath;
+      if (workspaceFile && workspaceFile.scheme === 'file') {
+        return workspaceFile.fsPath;
+      }
       const folders = vscode.workspace.workspaceFolders;
-      if (!folders || folders.length === 0) return null;
-      if (folders[0].uri.scheme !== 'file') return null;
+      if (!folders || folders.length === 0) {
+        return null;
+      }
+      if (folders[0].uri.scheme !== 'file') {
+        return null;
+      }
       return folders[0].uri.fsPath;
     } catch {
       return null;
@@ -40,9 +47,13 @@ export class ChatPeerUtils {
 
   static registerWindowPeer(storageDir: string): void {
     const target = this.windowTarget();
-    if (!target) return;
+    if (!target) {
+      return;
+    }
     try {
-      if (!fs.existsSync(storageDir)) fs.mkdirSync(storageDir, { recursive: true });
+      if (!fs.existsSync(storageDir)) {
+        fs.mkdirSync(storageDir, { recursive: true });
+      }
       const peers = this.readWindowPeers(storageDir).filter(p => p.pid !== process.pid);
       peers.push({ target, pid: process.pid, updatedAt: Date.now() });
       fs.writeFileSync(
@@ -50,7 +61,7 @@ export class ChatPeerUtils {
         JSON.stringify({ version: 1, peers }, null, 2),
         'utf-8'
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       Logger.getInstance().debug('[ChatPeer] Could not register this window', err);
     }
   }
@@ -60,9 +71,13 @@ export class ChatPeerUtils {
       const raw = JSON.parse(fs.readFileSync(path.join(storageDir, PEERS_FILENAME), 'utf-8'));
       const list = Array.isArray(raw?.peers) ? raw.peers : [];
       const now = Date.now();
-      return list.filter((p: any) =>
-        p && typeof p.target === 'string' && p.target &&
-        Number.isFinite(Number(p.updatedAt)) && now - Number(p.updatedAt) <= PEER_TTL_MS
+      return list.filter(
+        (p: { target?: unknown; updatedAt?: unknown }) =>
+          p &&
+          typeof p.target === 'string' &&
+          p.target &&
+          Number.isFinite(Number(p.updatedAt)) &&
+          now - Number(p.updatedAt) <= PEER_TTL_MS
       );
     } catch {
       return [];
@@ -72,22 +87,32 @@ export class ChatPeerUtils {
   static collectWindowTargets(storageDir: string): string[] {
     const targets: string[] = [];
     const push = (value?: string | null) => {
-      if (!value) return;
+      if (!value) {
+        return;
+      }
       try {
-        if (!fs.existsSync(value)) return;
+        if (!fs.existsSync(value)) {
+          return;
+        }
       } catch {
         return;
       }
       const normalized = normalizeWorkspacePath(value);
-      if (targets.some(t => normalizeWorkspacePath(t) === normalized)) return;
+      if (targets.some(t => normalizeWorkspacePath(t) === normalized)) {
+        return;
+      }
       targets.push(value);
     };
 
     push(this.windowTarget());
-    for (const peer of this.readWindowPeers(storageDir)) push(peer.target);
+    for (const peer of this.readWindowPeers(storageDir)) {
+      push(peer.target);
+    }
 
     if (targets.length <= 1) {
-      for (const fallback of this.targetsFromStorageJson(storageDir)) push(fallback);
+      for (const fallback of this.targetsFromStorageJson(storageDir)) {
+        push(fallback);
+      }
     }
     return targets;
   }
@@ -95,22 +120,38 @@ export class ChatPeerUtils {
   private static targetsFromStorageJson(storageDir: string): string[] {
     const out: string[] = [];
     const addUri = (raw?: string) => {
-      if (!raw) return;
+      if (!raw) {
+        return;
+      }
       const asPath = uriToFsPath(raw);
-      if (asPath) out.push(asPath);
-      else if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('/')) out.push(raw);
+      if (asPath) {
+        out.push(asPath);
+      } else if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('/')) {
+        out.push(raw);
+      }
     };
     try {
       const storagePath = path.join(storageDir, 'storage.json');
-      if (!fs.existsSync(storagePath)) return out;
+      if (!fs.existsSync(storagePath)) {
+        return out;
+      }
       const state = JSON.parse(fs.readFileSync(storagePath, 'utf-8'));
       for (const window of state?.windowsState?.openedWindows ?? []) {
-        if (window?.folder) addUri(window.folder);
-        else if (window?.workspace?.configURIPath) addUri(window.workspace.configURIPath);
+        if (window?.folder) {
+          addUri(window.folder);
+        } else if (window?.workspace?.configURIPath) {
+          addUri(window.workspace.configURIPath);
+        }
       }
-      for (const folder of state?.backupWorkspaces?.folders ?? []) addUri(folder?.folderUri);
-      for (const workspace of state?.backupWorkspaces?.workspaces ?? []) addUri(workspace?.configURIPath);
-    } catch {}
+      for (const folder of state?.backupWorkspaces?.folders ?? []) {
+        addUri(folder?.folderUri);
+      }
+      for (const workspace of state?.backupWorkspaces?.workspaces ?? []) {
+        addUri(workspace?.configURIPath);
+      }
+    } catch {
+      // ignore missing/corrupt storage.json
+    }
     return out;
   }
 
@@ -119,20 +160,24 @@ export class ChatPeerUtils {
       const filePath = path.join(storageDir, RESUME_FILENAME);
       const clean = sessions.filter(s => s && typeof s === 'object');
       if (clean.length === 0) {
-        try { fs.unlinkSync(filePath); } catch {}
+        try {
+          fs.unlinkSync(filePath);
+        } catch {
+          // already removed
+        }
         return;
       }
       if (!fs.existsSync(storageDir)) {
         fs.mkdirSync(storageDir, { recursive: true });
       }
-      const tmpPath = `${filePath}.tmp`;
+      const tmpPath = `${filePath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify({ version: 2, sessions: clean }, null, 2), 'utf-8');
       fs.renameSync(tmpPath, filePath);
       Logger.getInstance().info(
         `[ChatPeer] Saved ${clean.length} pending resume session(s): ` +
-        clean.map(s => `${path.basename(s.workspace || '?')}(wasWorking=${s.wasWorking}, conv=${s.conversationId || '-'})`).join(', ')
+          clean.map(s => `${path.basename(s.workspace || 'hub')}(wasWorking=${s.wasWorking}, conv=${s.conversationId || '-'})`).join(', ')
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       Logger.getInstance().error('[ChatPeer] Failed to save pending resume markers', err);
     }
   }
@@ -140,7 +185,9 @@ export class ChatPeerUtils {
   static readPendingSessions(storageDir: string): PendingResumeData[] {
     const filePath = path.join(storageDir, RESUME_FILENAME);
     try {
-      if (!fs.existsSync(filePath)) return [];
+      if (!fs.existsSync(filePath)) {
+        return [];
+      }
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const list: PendingResumeData[] = Array.isArray(parsed?.sessions)
         ? parsed.sessions
@@ -155,7 +202,11 @@ export class ChatPeerUtils {
   static claimPendingResumeForWorkspace(storageDir: string): PendingResumeData | null {
     const sessions = this.readPendingSessions(storageDir);
     if (sessions.length === 0) {
-      try { fs.unlinkSync(path.join(storageDir, RESUME_FILENAME)); } catch {}
+      try {
+        fs.unlinkSync(path.join(storageDir, RESUME_FILENAME));
+      } catch {
+        // ignore missing file
+      }
       return null;
     }
 
@@ -165,16 +216,31 @@ export class ChatPeerUtils {
       ? sessions.findIndex(s => !!s.workspace && normalizeWorkspacePath(s.workspace) === normalizedTarget)
       : -1;
 
-    if (index < 0 && sessions.length === 1 && !sessions[0].workspace) {
+    // Fallback: match .code-workspace against its parent folder
+    if (index < 0 && normalizedTarget) {
+      index = sessions.findIndex(s => {
+        if (!s.workspace) {
+          return false;
+        }
+        const normWs = normalizeWorkspacePath(s.workspace);
+        const wsDir = normWs.endsWith('.code-workspace') ? normalizeWorkspacePath(path.dirname(s.workspace)) : normWs;
+        return wsDir === normalizedTarget;
+      });
+    }
+
+    // Fallback: single unclaimed session with no workspace or empty current window
+    if (index < 0 && sessions.length === 1 && (!sessions[0].workspace || !normalizedTarget)) {
       index = 0;
     }
 
-    this.savePendingSessions(storageDir, sessions.filter((_, i) => i !== index));
     if (index < 0) {
       Logger.getInstance().info(`[ChatPeer] No pending session for ${target || 'this window'}.`);
       return null;
     }
-    Logger.getInstance().info(`[ChatPeer] Claimed pending session for ${target} (conv=${sessions[index].conversationId || '-'}).`);
-    return sessions[index];
+
+    const claimed = sessions[index];
+    this.savePendingSessions(storageDir, sessions.filter((_, i) => i !== index));
+    Logger.getInstance().info(`[ChatPeer] Claimed pending session for ${target || 'empty-window'} (conv=${claimed.conversationId || '-'}).`);
+    return claimed;
   }
 }

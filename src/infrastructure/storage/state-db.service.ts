@@ -84,7 +84,8 @@ export class StateDbService {
     tokens: AccountTokens,
     deviceProfile?: DeviceProfile | null,
     skipPrompt: boolean = false,
-    reason: 'depleted' | 'manual' = 'manual'
+    reason: 'depleted' | 'manual' = 'manual',
+    resumeOptions?: { conversationId?: string; forceChatResume?: boolean }
   ): Promise<'success' | 'cancelled' | 'error'> {
     const versionCheckResult = this.checkAntigravityVersion();
     if (versionCheckResult === 'unsupported') {
@@ -201,7 +202,16 @@ export class StateDbService {
 
       // ── Step 4: Spawn background worker + close window ──
       AgentVaultReader.clearCache();
-      const triggered = await this.triggerWorkerAndClose(account.email, dbPath, rows, deviceProfile, skipPrompt, credentialPayload, reason);
+      const triggered = await this.triggerWorkerAndClose(
+        account.email,
+        dbPath,
+        rows,
+        deviceProfile,
+        skipPrompt,
+        credentialPayload,
+        reason,
+        resumeOptions
+      );
       return triggered ? 'success' : 'cancelled';
 
     } catch (error: any) {
@@ -340,7 +350,8 @@ export class StateDbService {
     deviceProfile?: DeviceProfile | null,
     skipPrompt: boolean = false,
     credentialPayload?: Record<string, any> | null,
-    reason: 'depleted' | 'manual' = 'manual'
+    reason: 'depleted' | 'manual' = 'manual',
+    resumeOptions?: { conversationId?: string; forceChatResume?: boolean }
   ): Promise<boolean> {
     const config = ExtensionConfig.getInstance();
     const shouldPrompt = !skipPrompt && config.isConfirmOnSwitchEnabled();
@@ -388,7 +399,9 @@ export class StateDbService {
             prompt: config.getAutoResumePrompt(),
             targetEmail: email,
             reason,
-            timeoutSec: config.getAutoResumeTimeoutSeconds()
+            timeoutSec: config.getAutoResumeTimeoutSeconds(),
+            forceWorkingConversationId: resumeOptions?.conversationId,
+            forceChatResume: resumeOptions?.forceChatResume
           })
         );
       }

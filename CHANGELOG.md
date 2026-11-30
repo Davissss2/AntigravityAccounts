@@ -5,6 +5,18 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.79] - 2026-11-30
+
+### Mejorado y Arreglado
+- **Auto-rotador inteligente sensible al modelo del chat activo (`AutoRotateService`):**
+  - Nuevo modulo SRP `src/features/accounts/auto-rotate.service.ts` (<= 300 lineas) que detecta automaticamente el modelo que estas usando en la conversacion activa (`transcript.jsonl`) y monitoriza su cuota real, rotando cuando ese modelo llega a 0% aunque otros modelos (como Flash) sigan al 100%.
+  - **Deteccion reactiva instantanea de errores de cuota en chat vivo:** el monitor de 3s detecta errores de cuota/capacidad (429/503/`RESOURCE_EXHAUSTED`/limites de cuota) tanto en `transcript.jsonl` como en `conversations/<id>.db-wal`, verifica cuota y rota de inmediato sin esperar al siguiente ciclo de sondeo.
+  - **Seleccion inteligente y proteccion anti-bucles:** descarta candidatos que tambien tengan 0% en el modelo activo del chat y aplica cooldown persistente de 10 minutos por cuenta/modelo para evitar rebotes infinitos entre cuentas.
+- **Reanudacion automatica del chat fiable (`continua`):**
+  - Arreglado bug critico de configuracion donde `autoResumeChat` se mostraba activado por defecto en la UI (`true`), pero `package.json` y `ExtensionConfig` devolvian `false` impidiendo enviar `"continua"` salvo que el usuario guardara ajustes manualmente.
+  - Mejorado `chat-transcript.utils.ts`, `chat-wal.utils.ts`, `chat-peer.utils.ts` y `chat-command-runner.utils.ts`: ignora `SYSTEM_MESSAGE` finales al detectar turnos abiertos, soporta ventanas sin carpeta abierta, elimina race condition en reclamo multi-ventana, amplia reintentos de arranque del iframe Jetski y verifica actividad WAL tras `antigravity.triggerSend` reintentando el envio una vez si el chat no arranco.
+- **Indicador en barra de estado:** `StatusBarProvider` muestra indicador `$(sync)` cuando la auto-rotacion esta activa e incluye el estado de Auto-Rotate y Auto-Resume Chat en el tooltip.
+
 ## [0.3.78] - 2026-11-26
 
 ### Añadido y Arreglado

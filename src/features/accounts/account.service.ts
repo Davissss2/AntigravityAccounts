@@ -19,8 +19,9 @@ import { isEmailMatch } from '../../core/utils/account.utils';
 import { getModelBalanceValue, getModelBalanceEntry } from '../../core/utils/model.utils';
 import { ApiClient } from '../../core/network/api.client';
 import { OAUTH, AUTH_PROVIDERS } from '../../core/constants/app.constants';
-import { ChatResumeUtils } from '../../core/utils/chat-resume.utils';
+import { ChatResumeUtils, RecentChatActivityResult } from '../../core/utils/chat-resume.utils';
 import { PathUtils } from '../../core/utils/path.utils';
+import { AutoRotateService, AutoRotationContext } from './auto-rotate.service';
 
 export class AccountService {
   private _onAccountsChanged = new vscode.EventEmitter<void>();
@@ -332,7 +333,10 @@ export class AccountService {
    * Workflow: Switch active account
    * Validates/refreshes token, injects into SQLite, and marks active.
    */
-  async switchAccountWorkflow(email: string, options?: { skipPrompt?: boolean; reason?: 'depleted' | 'manual' }): Promise<'success' | 'cancelled' | 'error'> {
+  async switchAccountWorkflow(
+    email: string,
+    options?: { skipPrompt?: boolean; reason?: 'depleted' | 'manual'; conversationId?: string; forceChatResume?: boolean }
+  ): Promise<'success' | 'cancelled' | 'error'> {
     const account = await this.accountRepo.getAccount(email);
     if (!account) return 'error';
 
@@ -525,7 +529,10 @@ export class AccountService {
       tokens,
       deviceProfile,
       options?.skipPrompt,
-      options?.reason ?? 'manual'
+      options?.reason ?? 'manual',
+      options?.reason === 'depleted'
+        ? { conversationId: options?.conversationId, forceChatResume: options?.forceChatResume }
+        : undefined
     );
 
     if (result === 'success') {
@@ -1379,20 +1386,33 @@ export class AccountService {
         this._onAccountsChanged.fire();
       }
 
-      // Check for auto-switch on depletion!
+      // Check for auto-switch on depletion (overall account OR active chat model at 0%)!
       const config = ExtensionConfig.getInstance();
-      if (config.isAutoRotateEnabled() && newStatus === AccountStatus.DEPLETED) {
+      const autoRotate = AutoRotateService.getInstance();
+      const chatActivity = autoRotate.getRecentChatActivity();
+      const effectiveModel = autoRotate.resolveEffectiveModel(preferredModel, chatActivity);
+      const updatedAccount = await this.accountRepo.getAccount(activeEmail);
+      const targetModelDepleted = updatedAccount ? autoRotate.isTargetModelDepleted(updatedAccount, effectiveModel) : false;
+
+      if (config.isAutoRotateEnabled() && (newStatus === AccountStatus.DEPLETED || targetModelDepleted)) {
         if (config.isManualSwitchHeld(activeEmail)) {
           Logger.getInstance().info(`[Fast Monitor] Auto-rotation paused: ${activeEmail} was selected manually.`);
         } else {
-          Logger.getInstance().info(`[Fast Monitor] Active account ${activeEmail} depleted. Triggering auto-switch.`);
-          await this.triggerAutoRotation(activeEmail, true);
+          Logger.getInstance().info(
+            `[Fast Monitor] Active account ${activeEmail} depleted (status=${newStatus}, model=${effectiveModel || 'all'}). Triggering smart auto-switch.`
+          );
+          await this.triggerAutoRotation(activeEmail, true, {
+            targetModel: effectiveModel,
+            conversationId: chatActivity.conversationId,
+            forceChatResume: chatActivity.wasWorking || chatActivity.isQuotaError,
+            triggerSource: 'quota-poll'
+          });
         }
-      } else if (newStatus !== AccountStatus.DEPLETED && config.isManualSwitchHeld(activeEmail)) {
+      } else if (newStatus !== AccountStatus.DEPLETED && !targetModelDepleted && config.isManualSwitchHeld(activeEmail)) {
         await config.clearManualSwitchHold();
       }
 
-      return await this.accountRepo.getAccount(activeEmail);
+      return updatedAccount;
     } catch (err) {
       Logger.getInstance().error(`Fast refresh failed for active account ${activeEmail}`, err);
       return account;
@@ -1449,52 +1469,15 @@ export class AccountService {
    * 2. Highest total/average model quota > 0
    * 3. Status ACTIVE / LOW_BALANCE (not DEPLETED, not TOKEN_EXPIRED, not INELIGIBLE)
    */
-  async findBestAccountWithQuota(currentEmail: string, excludedEmails?: Set<string>): Promise<Account | null> {
+  async findBestAccountWithQuota(
+    currentEmail: string,
+    excludedEmails?: Set<string>,
+    targetModel?: string | null
+  ): Promise<Account | null> {
     const allAccounts = await this.accountRepo.getAllAccounts();
-    const candidates = allAccounts.filter(a =>
-      !isEmailMatch(a.email, currentEmail) &&
-      !(excludedEmails && excludedEmails.has(a.email.toLowerCase())) &&
-      a.status !== AccountStatus.DEPLETED &&
-      a.status !== AccountStatus.TOKEN_EXPIRED &&
-      a.status !== AccountStatus.SCOPE_MISSING &&
-      a.status !== AccountStatus.ERROR &&
-      a.status !== AccountStatus.INELIGIBLE
-    );
-
-    if (candidates.length === 0) return null;
-
     const preferredModel = await this.accountRepo.getPreferredModel();
-
-    if (preferredModel) {
-      const candidatesWithPref = candidates.map(acc => ({
-        account: acc,
-        prefQuota: getModelBalanceValue(acc.balances, preferredModel),
-      }));
-
-      const positivePref = candidatesWithPref.filter(c => c.prefQuota > 0);
-      if (positivePref.length > 0) {
-        positivePref.sort((a, b) => b.prefQuota - a.prefQuota);
-        return positivePref[0].account;
-      }
-    }
-
-    const ranked = candidates.map(acc => {
-      let maxQuota = 0;
-      let totalQuota = 0;
-      for (const v of Object.values(acc.balances || {})) {
-        const val = typeof v === 'object' && v !== null && 'value' in v ? v.value : (typeof v === 'number' ? v : 0);
-        if (val > maxQuota) maxQuota = val;
-        totalQuota += val;
-      }
-      return { account: acc, maxQuota, totalQuota };
-    });
-
-    ranked.sort((a, b) => {
-      if (b.maxQuota !== a.maxQuota) return b.maxQuota - a.maxQuota;
-      return b.totalQuota - a.totalQuota;
-    });
-
-    return ranked[0].account;
+    const effectiveModel = targetModel ?? AutoRotateService.getInstance().resolveEffectiveModel(preferredModel);
+    return AutoRotateService.getInstance().findBestCandidate(allAccounts, currentEmail, effectiveModel, excludedEmails);
   }
 
 
@@ -2359,16 +2342,50 @@ export class AccountService {
   }
 
   /**
+   * Reacts immediately when the live chat transcript/WAL reports a quota interruption.
+   * Verifies quota via fast API refresh and triggers model-aware rotation with chat resume.
+   */
+  public async handleLiveChatQuotaInterrupt(activeEmail: string, interrupt: RecentChatActivityResult): Promise<void> {
+    if (this._isSwitching) {
+      return;
+    }
+    const autoRotate = AutoRotateService.getInstance();
+    await autoRotate.markErrorSignatureHandled(interrupt.errorSignature);
+
+    // Confirm latest balances first (may already trigger rotation inside refreshActiveAccountFast)
+    await this.refreshActiveAccountFast(true);
+    if (this._isSwitching) {
+      return;
+    }
+
+    // If API refresh lagged or returned 429, rotate directly based on the verified chat error
+    const currentActive = await this.getActiveAntigravityEmail();
+    if (!currentActive || !isEmailMatch(currentActive, activeEmail)) {
+      return;
+    }
+    await this.triggerAutoRotation(activeEmail, true, {
+      targetModel: interrupt.activeModel,
+      conversationId: interrupt.conversationId,
+      forceChatResume: true,
+      triggerSource: 'transcript-error'
+    });
+  }
+
+  /**
    * Helper to automatically switch to the next healthy account with quota when active runs out.
    */
-  public async triggerAutoRotation(depletedEmail: string, isAutomatic: boolean = true): Promise<void> {
+  public async triggerAutoRotation(
+    depletedEmail: string,
+    isAutomatic: boolean = true,
+    rotationContext?: AutoRotationContext
+  ): Promise<void> {
     if (this._isSwitching) {
       Logger.getInstance().info('Auto-rotation already in progress, skipping duplicate call.');
       return;
     }
 
     const config = ExtensionConfig.getInstance();
-    if (config.isManualSwitchHeld(depletedEmail)) {
+    if (isAutomatic && config.isManualSwitchHeld(depletedEmail)) {
       Logger.getInstance().info(`[Auto-Switch] Auto-rotation paused: ${depletedEmail} was selected manually.`);
       return;
     }
@@ -2379,11 +2396,16 @@ export class AccountService {
       return;
     }
 
-    const nextAccount = await this.findBestAccountWithQuota(depletedEmail);
+    const autoRotate = AutoRotateService.getInstance();
+    const preferredModel = await this.accountRepo.getPreferredModel();
+    const effectiveModel = rotationContext?.targetModel ?? autoRotate.resolveEffectiveModel(preferredModel);
+    const nextAccount = await this.findBestAccountWithQuota(depletedEmail, undefined, effectiveModel);
     const i18n = I18nService.getInstance();
 
     if (!nextAccount) {
-      Logger.getInstance().warn('Active account is depleted, but no other healthy accounts with quota are available.');
+      Logger.getInstance().warn(
+        `Active account ${depletedEmail} is depleted (model=${effectiveModel || 'all'}), and no other healthy accounts with quota are available.`
+      );
       vscode.window.showWarningMessage(
         i18n.t('service.autoRotateNoCandidate', { email: depletedEmail })
       );
@@ -2391,7 +2413,9 @@ export class AccountService {
     }
 
     this._isSwitching = true;
-    Logger.getInstance().info(`[Auto-Switch] Selected best candidate ${nextAccount.email} for depleted ${depletedEmail}`);
+    Logger.getInstance().info(
+      `[Auto-Switch] Selected best candidate ${nextAccount.email} for depleted ${depletedEmail} (model=${effectiveModel || 'all'}, source=${rotationContext?.triggerSource || 'default'})`
+    );
 
     // The resume marker (one entry per open window) is written by StateDbService right
     // before closing, because only there is the full window list known. Nothing to do
@@ -2432,16 +2456,22 @@ export class AccountService {
     }
 
     try {
+      await autoRotate.recordRotationOut(depletedEmail, effectiveModel);
       const tried = new Set<string>([depletedEmail.toLowerCase()]);
       let candidate: Account | null = nextAccount;
       for (let attempt = 0; attempt < 3 && candidate; attempt++) {
         tried.add(candidate.email.toLowerCase());
-        const res = await this.switchAccountWorkflow(candidate.email, { skipPrompt: true, reason: 'depleted' });
+        const res = await this.switchAccountWorkflow(candidate.email, {
+          skipPrompt: true,
+          reason: 'depleted',
+          conversationId: rotationContext?.conversationId,
+          forceChatResume: rotationContext?.forceChatResume
+        });
         if (res === 'success' || res === 'cancelled') {
           break;
         }
         Logger.getInstance().warn(`[Auto-Switch] Candidate ${candidate.email} failed during switch; trying next healthy account...`);
-        candidate = await this.findBestAccountWithQuota(depletedEmail, tried);
+        candidate = await this.findBestAccountWithQuota(depletedEmail, tried, effectiveModel);
       }
     } finally {
       this._isSwitching = false;

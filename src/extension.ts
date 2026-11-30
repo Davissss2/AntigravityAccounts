@@ -17,6 +17,7 @@ import { PathUtils } from './core/utils/path.utils';
 import { Account, AccountStatus, AccountSummary } from './core/domain/models/account.model';
 import { AntigravityAccountApi, SwitchAccountOptions, AutoSwitchResult, ActiveAccountInfo, ExtensionSettingsConfig } from './api/extension-api';
 import { ChatResumeUtils } from './core/utils/chat-resume.utils';
+import { AutoRotateService } from './features/accounts/auto-rotate.service';
 
 export * from './api/extension-api';
 
@@ -268,12 +269,26 @@ function registerCommands(
         }
       }
 
-      // ── 3. Fast Active Account Quota Monitoring & Auto-Switch ──
+      // ── 3. Fast Active Account Quota Monitoring & Smart Auto-Switch ──
       if (currentActive) {
+        const autoRotate = AutoRotateService.getInstance();
+
+        // Reactive watcher: if Auto-Rotate is enabled and the active chat hits a quota/capacity
+        // error in transcript or WAL, react immediately without waiting for the next polling tick.
+        if (config.isAutoRotateEnabled()) {
+          const liveInterrupt = autoRotate.detectLiveChatQuotaInterrupt();
+          if (liveInterrupt) {
+            accountService.handleLiveChatQuotaInterrupt(currentActive, liveInterrupt).catch((err: unknown) => {
+              logger.warn(`[Smart Auto-Rotate] Failed to handle live chat quota interruption for ${currentActive}`, err);
+            });
+          }
+        }
+
         const now = Date.now();
         const preferredModel = await accountRepo.getPreferredModel();
+        const effectiveModel = autoRotate.resolveEffectiveModel(preferredModel);
         const activeAccount = await accountRepo.getAccount(currentActive);
-        const quota = activeAccount ? accountService.getAccountUsableQuotaPercentage(activeAccount, preferredModel) : 100;
+        const quota = activeAccount ? accountService.getAccountUsableQuotaPercentage(activeAccount, effectiveModel) : 100;
 
         // Dynamic interval:
         // - Critical (<= 15%): Poll every 6s to catch depletion immediately
@@ -296,7 +311,9 @@ function registerCommands(
 
         if (now - lastActiveBalanceCheckTime >= intervalMs) {
           lastActiveBalanceCheckTime = now;
-          logger.debug(`[Adaptive Quota Monitor] Polling ${currentActive} (quota: ${quota}%, interval: ${dynamicIntervalSec}s)...`);
+          logger.debug(
+            `[Adaptive Quota Monitor] Polling ${currentActive} (model: ${effectiveModel || 'all'}, quota: ${quota}%, interval: ${dynamicIntervalSec}s)...`
+          );
           accountService.refreshActiveAccountFast(false).catch((err: any) => {
             logger.debug(`Fast quota check error for ${currentActive}`, err);
           });
