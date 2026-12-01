@@ -5,6 +5,15 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.80] - 2026-12-01
+
+### Arreglado
+- **Eliminados falsos positivos de auto-rotacion en cuentas con cuota disponible (incluidas cuentas Ultra/Pro):**
+  - **`chat-transcript.utils.ts`:** restringida la deteccion de errores de cuota exclusivamente a pasos `ERROR_MESSAGE` reales del modelo/IDE con frases especificas de agotamiento de cuota (`individual quota`, `baseline quota`, `quota exceeded`, `quota exhausted`, `out of quota`). Ignora por completo pasos `GENERIC`/`TOOL_CALL`/`TOOL_RESPONSE` con `status: ERROR` (como bloqueos de pre-tool hooks tipo `[caveman-quota-guard]`), palabras sueltas (`quota`, `cuota`) y errores transitorios `503`/`429`/`rate limit`.
+  - **`chat-wal.utils.ts`:** desactivado el escaneo ciego de subcadenas sobre `.db-wal` para evitar disparos por prompts, codigo o logs que mencionen palabras de cuota.
+  - **`account.service.ts` (`handleLiveChatQuotaInterrupt`):** exige verificacion autoritativa contra la API (`refreshActiveAccountFast`) antes de rotar; si Google PA confirma cuota disponible > 0%, aborta la rotacion en lugar de cambiar de cuenta incondicionalmente. Ademas protege cuentas de pago (`ULTRA`/`PRO`/`PREMIUM`/`ENTERPRISE`) contra rotaciones no verificadas ante fallos temporales de red/429.
+  - **`auto-rotate.service.ts` (`findBestCandidate`):** prioriza planes de pago (`ULTRA` > `PRO`/`PLUS` > `TRIAL` > `ENT` > `FREE`) como desempate cuando hay varios candidatos con igual cuota disponible.
+
 ## [0.3.79] - 2026-11-30
 
 ### Mejorado y Arreglado

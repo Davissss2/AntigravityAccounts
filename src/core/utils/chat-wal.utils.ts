@@ -16,17 +16,6 @@ const IGNORED_URI_SUBSTRINGS = [
   '/path/to/notes.md'
 ];
 
-const WAL_QUOTA_PATTERNS = [
-  'resource_exhausted',
-  'individual quota',
-  'baseline quota',
-  'quota exceeded',
-  'quota exhausted',
-  'no capacity available',
-  'model quota',
-  'too many requests'
-];
-
 export function getDataRoots(): string[] {
   const home = os.homedir();
   return ['antigravity', 'antigravity-ide']
@@ -186,30 +175,12 @@ export function getConversationWalMtimeMs(conversationId?: string): number {
   return latest;
 }
 
-export function hasRecentWalQuotaError(conversationId: string, maxAgeMs: number): { found: boolean; signature?: string } {
-  const now = Date.now();
-  for (const root of getDataRoots()) {
-    const walPath = path.join(root, 'conversations', `${conversationId}.db-wal`);
-    try {
-      const stat = fs.statSync(walPath);
-      if (stat.size === 0 || now - stat.mtimeMs > maxAgeMs) {
-        continue;
-      }
-      const readLen = Math.min(stat.size, 65536);
-      const buf = Buffer.alloc(readLen);
-      const fd = fs.openSync(walPath, 'r');
-      fs.readSync(fd, buf, 0, readLen, Math.max(0, stat.size - readLen));
-      fs.closeSync(fd);
-
-      const tail = buf.toString('latin1').toLowerCase();
-      for (const pattern of WAL_QUOTA_PATTERNS) {
-        if (tail.includes(pattern)) {
-          return { found: true, signature: `wal:${conversationId}:${pattern}:${Math.floor(stat.mtimeMs / 5000)}` };
-        }
-      }
-    } catch {
-      // ignore missing/locked wal
-    }
-  }
+/**
+ * Raw WAL substring scanning is intentionally disabled: SQLite WAL files contain
+ * user prompts, tool outputs, logs and source code in plain text, causing false
+ * quota triggers whenever a session mentions quota/error strings. Structured
+ * `ERROR_MESSAGE` entries in `transcript.jsonl` plus live API verification are used instead.
+ */
+export function hasRecentWalQuotaError(_conversationId: string, _maxAgeMs: number): { found: boolean; signature?: string } {
   return { found: false };
 }

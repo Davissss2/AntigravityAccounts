@@ -2342,8 +2342,10 @@ export class AccountService {
   }
 
   /**
-   * Reacts immediately when the live chat transcript/WAL reports a quota interruption.
-   * Verifies quota via fast API refresh and triggers model-aware rotation with chat resume.
+   * Reacts immediately when the live chat transcript reports a real quota interruption.
+   * Verifies quota via fast API refresh first and refuses to rotate if the live API
+   * confirms the account still has remaining quota (preventing false-positive switches
+   * on paid accounts or transient errors).
    */
   public async handleLiveChatQuotaInterrupt(activeEmail: string, interrupt: RecentChatActivityResult): Promise<void> {
     if (this._isSwitching) {
@@ -2352,19 +2354,52 @@ export class AccountService {
     const autoRotate = AutoRotateService.getInstance();
     await autoRotate.markErrorSignatureHandled(interrupt.errorSignature);
 
-    // Confirm latest balances first (may already trigger rotation inside refreshActiveAccountFast)
-    await this.refreshActiveAccountFast(true);
+    // Authoritative check: fetch fresh balances from Google PA first
+    // (if truly depleted or target model is 0%, refreshActiveAccountFast triggers rotation itself)
+    const beforeRefreshMs = Date.now();
+    const refreshed = await this.refreshActiveAccountFast(true);
     if (this._isSwitching) {
       return;
     }
 
-    // If API refresh lagged or returned 429, rotate directly based on the verified chat error
     const currentActive = await this.getActiveAntigravityEmail();
     if (!currentActive || !isEmailMatch(currentActive, activeEmail)) {
       return;
     }
+
+    const preferredModel = await this.accountRepo.getPreferredModel();
+    const effectiveModel = interrupt.activeModel ?? autoRotate.resolveEffectiveModel(preferredModel);
+    const refreshedAtMs = refreshed?.lastRefreshedAt ? Date.parse(refreshed.lastRefreshedAt) : 0;
+    const apiVerifiedFresh = Number.isFinite(refreshedAtMs) && refreshedAtMs >= beforeRefreshMs - 2000;
+
+    if (refreshed) {
+      const targetDepleted = autoRotate.isTargetModelDepleted(refreshed, effectiveModel);
+      const usableQuota = this.getAccountUsableQuotaPercentage(refreshed, effectiveModel);
+
+      // Never rotate away from an account whose live API just confirmed usable quota > 0%
+      if (apiVerifiedFresh && refreshed.status !== AccountStatus.DEPLETED && !targetDepleted && usableQuota > 0) {
+        Logger.getInstance().info(
+          `[Smart Auto-Rotate] Aborted rotation for ${activeEmail}: live API confirmed remaining quota (${usableQuota}%, plan=${refreshed.plan}, model=${effectiveModel || 'all'}).`
+        );
+        return;
+      }
+
+      // If API refresh failed (e.g., temporary 429/network blip), never blindly rotate away from a paid account
+      const isPaidPlan =
+        refreshed.plan === AccountPlan.ULTRA ||
+        refreshed.plan === AccountPlan.PRO ||
+        refreshed.plan === AccountPlan.PREMIUM ||
+        refreshed.plan === AccountPlan.ENTERPRISE;
+      if (!apiVerifiedFresh && isPaidPlan && refreshed.status !== AccountStatus.DEPLETED && !targetDepleted) {
+        Logger.getInstance().warn(
+          `[Smart Auto-Rotate] Skipped unverified rotation for paid account ${activeEmail} (plan=${refreshed.plan}) because live API check did not confirm depletion.`
+        );
+        return;
+      }
+    }
+
     await this.triggerAutoRotation(activeEmail, true, {
-      targetModel: interrupt.activeModel,
+      targetModel: effectiveModel,
       conversationId: interrupt.conversationId,
       forceChatResume: true,
       triggerSource: 'transcript-error'

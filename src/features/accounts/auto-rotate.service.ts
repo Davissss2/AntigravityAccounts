@@ -10,6 +10,7 @@ import { Account, AccountStatus } from '../../core/domain/models/account.model';
 import { ExtensionConfig } from '../../core/config/extension.config';
 import { isEmailMatch } from '../../core/utils/account.utils';
 import { getModelBalanceValue, normalizeModelKey } from '../../core/utils/model.utils';
+import { getPlanSortWeight } from '../../core/utils/plan.utils';
 import { ChatResumeUtils, RecentChatActivityResult } from '../../core/utils/chat-resume.utils';
 import { Logger } from '../../core/utils/logger';
 
@@ -238,7 +239,8 @@ export class AutoRotateService {
         totalQuota += val;
       }
       const targetQuota = targetModel ? getModelBalanceValue(acc.balances, targetModel) : -1;
-      return { account: acc, targetQuota, maxQuota, totalQuota };
+      const planWeight = getPlanSortWeight(acc.plan, acc.planLabel);
+      return { account: acc, targetQuota, maxQuota, totalQuota, planWeight };
     });
 
     if (targetModel) {
@@ -248,6 +250,9 @@ export class AutoRotateService {
         positiveTarget.sort((a, b) => {
           if (b.targetQuota !== a.targetQuota) {
             return b.targetQuota - a.targetQuota;
+          }
+          if (b.planWeight !== a.planWeight) {
+            return b.planWeight - a.planWeight;
           }
           return b.totalQuota - a.totalQuota;
         });
@@ -260,6 +265,9 @@ export class AutoRotateService {
         unknownTargetWithQuota.sort((a, b) => {
           if (b.maxQuota !== a.maxQuota) {
             return b.maxQuota - a.maxQuota;
+          }
+          if (b.planWeight !== a.planWeight) {
+            return b.planWeight - a.planWeight;
           }
           return b.totalQuota - a.totalQuota;
         });
@@ -277,6 +285,9 @@ export class AutoRotateService {
     withQuota.sort((a, b) => {
       if (b.maxQuota !== a.maxQuota) {
         return b.maxQuota - a.maxQuota;
+      }
+      if (b.planWeight !== a.planWeight) {
+        return b.planWeight - a.planWeight;
       }
       return b.totalQuota - a.totalQuota;
     });

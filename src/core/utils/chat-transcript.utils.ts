@@ -6,28 +6,44 @@
 import * as fs from 'fs';
 import { Logger } from './logger';
 
+/**
+ * Strict phrases emitted by Antigravity IDE / Google PA when an account's model quota
+ * is genuinely exhausted. Generic words like "quota", "cuota", "503", "429", "capacity",
+ * or "unavailable" are intentionally excluded so transient server errors or hook/tool
+ * errors (e.g. "[caveman-quota-guard]") never trigger false account switches.
+ */
 export const QUOTA_KEYWORDS = [
-  '503',
-  '429',
-  'unavailable',
-  'resource_exhausted',
-  'capacity',
-  'quota',
+  'individual quota reached',
+  'individual quota',
+  'baseline quota',
+  "your plan's baseline quota",
   'quota exceeded',
   'quota exhausted',
   'out of quota',
-  'model quota',
-  'individual quota',
-  'baseline quota',
-  'limit reached',
-  'reached your',
-  'rate limit',
-  'rate_limit',
-  'too many requests',
-  'no capacity available',
-  'overloaded',
-  'cuota'
+  'model quota reached',
+  'model quota exceeded',
+  'quota limit reached',
+  'reached your quota'
 ];
+
+const NON_QUOTA_ERROR_EXCLUSIONS = [
+  'pre-tool hook',
+  'tool call denied',
+  'quota-guard',
+  'too many requests',
+  'rate limit',
+  'rate_limit'
+];
+
+const NON_MODEL_ERROR_TYPES = new Set([
+  'GENERIC',
+  'TOOL_CALL',
+  'TOOL_RESPONSE',
+  'PLANNER_RESPONSE',
+  'USER_INPUT',
+  'SYSTEM_MESSAGE',
+  'NOTIFICATION'
+]);
 
 export interface TranscriptTailInspection {
   isQuotaError: boolean;
@@ -55,32 +71,36 @@ function extractEntryText(entry: Record<string, unknown>): string {
 }
 
 function hasQuotaSignal(entry: Record<string, unknown>): boolean {
+  const type = String(entry.type || '').toUpperCase();
+  // Tool executions, pre-tool hooks, planner turns, user inputs and system messages
+  // must NEVER be treated as account/model quota depletion even when status is ERROR.
+  if (NON_MODEL_ERROR_TYPES.has(type)) {
+    return false;
+  }
+
+  // Only explicit IDE/model error entries can signal a real chat quota interruption.
+  if (type !== 'ERROR_MESSAGE') {
+    return false;
+  }
+
   const text = extractEntryText(entry);
   if (!text) {
     return false;
   }
-  const status = String(entry.status || '').toLowerCase();
-  const type = String(entry.type || '').toUpperCase();
 
-  if (type === 'ERROR_MESSAGE' || status === 'error' || status === 'failed') {
-    return QUOTA_KEYWORDS.some(kw => text.includes(kw));
-  }
-
-  // Only treat non-error entries as quota failures if they contain an explicit error context
-  // AND are not normal planner/tool outputs discussing quota code.
-  if (type === 'PLANNER_RESPONSE' || type === 'USER_INPUT' || type === 'GENERIC') {
+  if (NON_QUOTA_ERROR_EXCLUSIONS.some(ex => text.includes(ex))) {
     return false;
   }
 
-  return QUOTA_KEYWORDS.some(
-    kw =>
-      text.includes(kw) &&
-      (text.includes('error') ||
-        text.includes('code 503') ||
-        text.includes('code 429') ||
-        text.includes('exhausted') ||
-        text.includes('individual quota') ||
-        text.includes('baseline quota'))
+  if (QUOTA_KEYWORDS.some(kw => text.includes(kw))) {
+    return true;
+  }
+
+  // RESOURCE_EXHAUSTED is also used by transient RPM 429 rate limits; only accept it
+  // when paired with explicit quota exhaustion wording (never bare 429/rate limits).
+  return (
+    text.includes('resource_exhausted') &&
+    (text.includes('individual') || text.includes('baseline') || text.includes('plan') || text.includes('reset'))
   );
 }
 
