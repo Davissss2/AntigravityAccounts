@@ -298,7 +298,7 @@
     "autoCapturedAccount": "Cuenta de Antigravity detectada y guardada automáticamente: {{email}}",
     "autoRotateNoCandidate": "Cuota agotada en {{email}}. No hay otras cuentas disponibles con cuota restante.",
     "autoRotateCountdown": "Cuota agotada en {{email}}. Cambiando automáticamente a {{nextEmail}} en {{seconds}}s...",
-    "autoRotateCircuitBreaker": "Auto-cambio pausado durante 15 minutos para evitar un bucle de reinicios ({{reason}}).",
+    "autoRotateCircuitBreaker": "Auto-cambio pausado durante 5 minutos para evitar un bucle de reinicios ({{reason}}).",
     "autoRotateDisableAction": "Desactivar Auto-Cambio",
     "autoRotateResumeAction": "Reanudar ahora"
   },

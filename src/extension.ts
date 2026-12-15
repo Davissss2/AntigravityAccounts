@@ -169,7 +169,7 @@ function registerCommands(
   let lastActiveEmail: string | null = null;
   let hasInitializedActiveEmail = false;
   let isActiveTickRunning = false;
-  let lastActiveBalanceCheckTime = Date.now();
+  let lastActiveBalanceCheckTime = Date.now() - 10_000;
 
   // Initial reconciliation from SecretStorage (recovers any orphaned or desynchronized accounts)
   accountService.reconcileOrphanedSecretAccounts().catch((err) => {

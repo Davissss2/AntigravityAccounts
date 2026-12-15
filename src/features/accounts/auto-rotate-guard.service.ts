@@ -16,15 +16,15 @@ import {
   writeGuardStateToDisk
 } from './auto-rotate-guard.storage';
 
-const STARTUP_GRACE_MS = 20_000;
-const POST_ROTATION_GRACE_MS = 45_000;
+const STARTUP_GRACE_MS = 3_000;
+const POST_ROTATION_GRACE_MS = 8_000;
 const DEFAULT_COOLDOWN_MS = 10 * 60_000;
-const SHORT_WINDOW_MS = 3 * 60_000;
-const SHORT_WINDOW_MAX_ROTATIONS = 2;
-const LONG_WINDOW_MS = 15 * 60_000;
-const LONG_WINDOW_MAX_ROTATIONS = 4;
+const SHORT_WINDOW_MS = 2 * 60_000;
+const SHORT_WINDOW_MAX_ROTATIONS = 3;
+const LONG_WINDOW_MS = 10 * 60_000;
+const LONG_WINDOW_MAX_ROTATIONS = 6;
 const STUCK_SWITCH_WINDOW_MS = 5 * 60_000;
-const BREAKER_PAUSE_MS = 15 * 60_000;
+const BREAKER_PAUSE_MS = 5 * 60_000;
 
 export interface GuardDecision {
   allowed: boolean;
@@ -277,7 +277,7 @@ export class AutoRotateGuardService {
     state.pausedUntil = Date.now() + BREAKER_PAUSE_MS;
     state.pauseReason = reason;
     this.writeState(state);
-    Logger.getInstance().warn(`[AutoRotateGuard] Circuit breaker tripped (${reason}). Auto-rotation paused for 15m.`);
+    Logger.getInstance().warn(`[AutoRotateGuard] Circuit breaker tripped (${reason}). Auto-rotation paused for 5m.`);
   }
 
   markPauseNotified(): void {

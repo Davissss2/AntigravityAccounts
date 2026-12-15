@@ -15,7 +15,7 @@ import { AutoRotateService } from './auto-rotate.service';
 import { AutoRotateGuardService } from './auto-rotate-guard.service';
 
 const MAX_PREFLIGHT_CANDIDATES = 4;
-const PREFLIGHT_STEP_DELAY_MS = 1200;
+const PREFLIGHT_STEP_DELAY_MS = 150;
 
 export interface PreflightDependencies {
   accountRepo: IAccountRepository;

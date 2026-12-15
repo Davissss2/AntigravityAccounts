@@ -5,6 +5,14 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.83] - 2026-12-15
+
+### Mejorado
+- **Auto-Switch instantaneo sin sacrificar proteccion anti-bucles:**
+  - Reducido el margen de arranque de 20s a **3s** y el enfriamiento post-rotacion de 45s a **8s** en `auto-rotate-guard.service.ts`, manteniendo intactas la verificacion en vivo pre-vuelo, el cooldown estricto y el detector de cambios atascados.
+  - Acelerada la verificacion pre-vuelo de candidatos (`PREFLIGHT_STEP_DELAY_MS`: 150ms) y ajustado el circuit breaker solo para bucles reales (3 rotaciones en 2 min o 6 en 10 min, con pausa corta de 5 min y boton inmediato `Resume Now`).
+  - Primer sondeo de cuota activa a los ~5s tras arrancar en `extension.ts` para deteccion rapida de cuentas agotadas.
+
 ## [0.3.82] - 2026-12-15
 
 ### Arreglado
