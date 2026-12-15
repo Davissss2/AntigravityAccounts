@@ -164,7 +164,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
         this._cachedNativeAuthEmail = email;
         const accounts = await this.accountRepo.getAllAccounts();
         const matched = accounts.find(a => isEmailMatch(a.email, email));
-        if (matched && (!this._pinnedActiveEmail || !isEmailMatch(this._pinnedActiveEmail, email))) {
+        if (matched && !this._pinnedActiveEmail) {
           this._pinnedActiveEmail = email.toLowerCase();
           await this.accountRepo.setActiveAccountEmail(email.toLowerCase());
           this.debouncedRefresh(200);

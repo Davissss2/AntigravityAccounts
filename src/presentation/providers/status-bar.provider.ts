@@ -102,7 +102,13 @@ export class StatusBarProvider implements vscode.Disposable {
         lines.push(`${c.key}: ${c.value.toLocaleString()}`);
       }
       for (const m of models) {
-        const resetInfo = m.resetTime ? ` (reset: ${new Date(m.resetTime).toLocaleDateString()})` : '';
+        let resetInfo = '';
+        if (m.resetTime) {
+          const parsedDate = new Date(m.resetTime);
+          if (!isNaN(parsedDate.getTime())) {
+            resetInfo = ` (reset: ${parsedDate.toLocaleDateString()})`;
+          }
+        }
         lines.push(`${m.key}: ${m.value}%${resetInfo}`);
       }
       balancesTooltip = lines.join('\n');
@@ -183,20 +189,20 @@ export class StatusBarProvider implements vscode.Disposable {
     const afterLiteFilter = afterGeminiFilter.filter(m => !m.lowerKey.match(/[-_\s]?lite$/i));
 
     // ── Phase 4: Apply friendly names, filter deprecated, and deduplicate by friendly name ──
-    const friendlyModelMap = new Map<string, { key: string; value: number; resetTime?: string }>();
+    const friendlyModelMap = new Map<string, { key: string; rawKey: string; value: number; resetTime?: string }>();
     for (const m of afterLiteFilter) {
       const friendlyName = getFriendlyModelName(m.key);
       if (friendlyName) {
         const existing = friendlyModelMap.get(friendlyName);
         if (!existing) {
-          friendlyModelMap.set(friendlyName, { key: friendlyName, value: m.value, resetTime: m.resetTime });
-        } else if (m.key.includes('tiered') && !existing.key.includes('tiered')) {
-          friendlyModelMap.set(friendlyName, { key: friendlyName, value: m.value, resetTime: m.resetTime });
+          friendlyModelMap.set(friendlyName, { key: friendlyName, rawKey: m.key, value: m.value, resetTime: m.resetTime });
+        } else if (m.key.includes('tiered') && !existing.rawKey.includes('tiered')) {
+          friendlyModelMap.set(friendlyName, { key: friendlyName, rawKey: m.key, value: m.value, resetTime: m.resetTime });
         }
       }
     }
 
-    const models = Array.from(friendlyModelMap.values());
+    const models = Array.from(friendlyModelMap.values()).map(({ key, value, resetTime }) => ({ key, value, resetTime }));
     
     models.sort((a, b) => {
       const aCritical = a.value < 20;

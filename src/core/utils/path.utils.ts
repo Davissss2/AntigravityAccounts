@@ -146,10 +146,10 @@ export class PathUtils {
 
   /**
    * Gets the path to storage.json where Antigravity stores telemetry fingerprints.
-   * This file sits alongside state.vscdb in the globalStorage directory.
+   * This file sits alongside state.vscdb in the User/globalStorage directory.
    */
   static getStorageJsonPath(context?: vscode.ExtensionContext): string {
-    return path.join(this.getAntigravityDataPath(context), 'storage.json');
+    return path.join(this.getAntigravityDataPath(context), 'User', 'globalStorage', 'storage.json');
   }
 
   /**

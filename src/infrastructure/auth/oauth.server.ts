@@ -29,6 +29,20 @@ export class OAuthServer {
   }
 
   /**
+   * Stops the server immediately if still open (safe to call multiple times).
+   */
+  close(): void {
+    if (this.server) {
+      try {
+        this.server.close();
+      } catch {
+        // ignore close errors
+      }
+      this.server = null;
+    }
+  }
+
+  /**
    * Listens for the OAuth callback request and extracts the authorization code.
    * Resolves when the code is received, or rejects if it times out.
    * Automatically closes the server upon completion.

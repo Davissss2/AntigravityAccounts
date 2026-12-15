@@ -167,6 +167,8 @@ function registerCommands(
   const logger = Logger.getInstance();
   const config = ExtensionConfig.getInstance();
   let lastActiveEmail: string | null = null;
+  let hasInitializedActiveEmail = false;
+  let isActiveTickRunning = false;
   let lastActiveBalanceCheckTime = Date.now();
 
   // Initial reconciliation from SecretStorage (recovers any orphaned or desynchronized accounts)
@@ -179,6 +181,7 @@ function registerCommands(
     accountService.syncActiveAccountFromDb(false).then((acc) => {
       if (acc) {
         lastActiveEmail = acc.email;
+        hasInitializedActiveEmail = true;
       }
     }).catch((err) => {
       logger.debug('Initial active account sync skipped or failed', err);
@@ -204,6 +207,10 @@ function registerCommands(
 
   let authSyncCounter = 0;
   const activeCheckInterval = setInterval(async () => {
+    if (isActiveTickRunning) {
+      return;
+    }
+    isActiveTickRunning = true;
     try {
       // Periodically check for new external auth sessions (every 12 seconds = every 3 ticks)
       authSyncCounter++;
@@ -215,7 +222,16 @@ function registerCommands(
       const currentActive = activeInfo?.email || null;
 
       // ── 1. Detect Account Change in IDE ──
-      if (currentActive !== lastActiveEmail) {
+      if (!hasInitializedActiveEmail) {
+        hasInitializedActiveEmail = true;
+        lastActiveEmail = currentActive;
+        if (currentActive && config.isAutoCaptureAccountsEnabled()) {
+          const existing = await accountRepo.getAccount(currentActive);
+          if (!existing) {
+            await accountService.syncActiveAccountFromDb(false);
+          }
+        }
+      } else if (currentActive !== lastActiveEmail) {
         logger.info(`Active account changed in IDE to: ${currentActive}`);
         lastActiveEmail = currentActive;
         
@@ -326,6 +342,8 @@ function registerCommands(
       }
     } catch (e) {
       // ignore
+    } finally {
+      isActiveTickRunning = false;
     }
   }, 3000); // Check every 3 seconds for responsive updates
 
@@ -389,10 +407,18 @@ function registerCommands(
     )
   );
 
-  // Listen for account state changes to update UI
+  // Listen for account state changes and settings updates to refresh status bar
   disposables.push(
     accountService.onAccountsChanged(() => {
       statusBarProvider.update();
+    }),
+    vscode.workspace.onDidChangeConfiguration((e: vscode.ConfigurationChangeEvent) => {
+      if (
+        e.affectsConfiguration('antigravityAccount.autoRotateEnabled') ||
+        e.affectsConfiguration('antigravityAccount.autoResumeChat')
+      ) {
+        statusBarProvider.update();
+      }
     })
   );
 

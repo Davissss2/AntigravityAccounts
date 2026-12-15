@@ -5,6 +5,18 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.82] - 2026-12-15
+
+### Arreglado
+- **Rutas reales de `storage.json` y limpieza de Service Worker `LOCK`:**
+  - **`path.utils.ts` y `chat-peer.utils.ts`:** corregida la ruta de `storage.json` a `User/globalStorage/storage.json` (antes escribia/leia un `storage.json` en la raiz del perfil), restaurando la inyeccion real de huella de dispositivo y la recuperacion multi-ventana tras reiniciar.
+  - **`state-db.service.ts`:** corregida la ruta de limpieza del archivo `Service Worker/Database/LOCK` en el worker de inyeccion (3 niveles arriba desde `state.vscdb` hasta la raiz de perfil en lugar de `User/`).
+- **Estabilidad de arranque, concurrencia y autenticacion:**
+  - **`extension.ts`:** anadido semaforo anti-solapamiento (`isActiveTickRunning`) al monitor de 3s para evitar acumulacion de procesos PowerShell/SQLite, eliminada la condicion de carrera en arranque en frio con `lastActiveEmail`, y refresco inmediato de `StatusBarProvider` al cambiar `autoRotateEnabled`/`autoResumeChat` en ajustes.
+  - **`accounts-webview.provider.ts`:** `checkNativeAuthMismatch` ya no sobreescribe `_pinnedActiveEmail` con una sesion nativa obsoleta cuando `state.vscdb`/vault ya determinaron la cuenta activa.
+  - **`auth.service.ts` y `oauth.server.ts`:** anadidos timeouts `AbortSignal.timeout` a todas las llamadas OAuth (`token`, `tokeninfo`, `userinfo`) y cierre garantizado del servidor local en `finally` para evitar puertos bloqueados o cuelgues indefinidos.
+  - **`status-bar.provider.ts`:** corregido desempate `-tiered` usando la clave cruda del modelo y validacion de fechas `resetTime` en el tooltip.
+
 ## [0.3.81] - 2026-12-15
 
 ### Arreglado

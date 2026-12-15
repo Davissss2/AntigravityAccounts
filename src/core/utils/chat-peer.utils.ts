@@ -131,7 +131,9 @@ export class ChatPeerUtils {
       }
     };
     try {
-      const storagePath = path.join(storageDir, 'storage.json');
+      const globalStoragePath = path.join(storageDir, 'User', 'globalStorage', 'storage.json');
+      const legacyStoragePath = path.join(storageDir, 'storage.json');
+      const storagePath = fs.existsSync(globalStoragePath) ? globalStoragePath : legacyStoragePath;
       if (!fs.existsSync(storagePath)) {
         return out;
       }

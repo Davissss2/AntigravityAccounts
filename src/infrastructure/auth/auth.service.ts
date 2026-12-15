@@ -109,6 +109,8 @@ export class AuthService {
     } catch (error: any) {
       Logger.getInstance().error('Login flow failed', error);
       throw error;
+    } finally {
+      server.close();
     }
   }
 
@@ -131,7 +133,8 @@ export class AuthService {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        body: body.toString()
+        body: body.toString(),
+        signal: AbortSignal.timeout(15_000)
       });
 
       if (!response.ok) {
@@ -175,7 +178,8 @@ export class AuthService {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        body: body.toString()
+        body: body.toString(),
+        signal: AbortSignal.timeout(15_000)
       });
 
       if (!response.ok) {
@@ -224,7 +228,7 @@ export class AuthService {
     try {
       const url = new URL(OAUTH.TOKENINFO_URL);
       url.searchParams.append('access_token', accessToken);
-      const response = await fetch(url.toString());
+      const response = await fetch(url.toString(), { signal: AbortSignal.timeout(8_000) });
       if (!response.ok) return null;
       const data = await response.json() as any;
       return this.parseScopes(data?.scope) ?? null;
@@ -247,7 +251,8 @@ export class AuthService {
       const response = await fetch(OAUTH.USERINFO_URL, {
         headers: {
           'Authorization': `Bearer ${accessToken}`
-        }
+        },
+        signal: AbortSignal.timeout(10_000)
       });
 
       if (!response.ok) {

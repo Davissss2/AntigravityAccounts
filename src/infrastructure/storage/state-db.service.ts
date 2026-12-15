@@ -897,7 +897,8 @@ async function inject() {
 
   // Phase 3.5: Clean dangling locks from Service Worker and LevelDB to prevent InvalidStateError on relaunch
   try {
-    const dataDir = path.dirname(path.dirname(dbPath));
+    // dbPath is <dataDir>/User/globalStorage/state.vscdb -> go up 3 levels to <dataDir>
+    const dataDir = path.dirname(path.dirname(path.dirname(dbPath)));
     const swLock = path.join(dataDir, 'Service Worker', 'Database', 'LOCK');
     if (fs.existsSync(swLock)) {
       try {
