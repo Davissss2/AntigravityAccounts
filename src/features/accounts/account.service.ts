@@ -37,6 +37,9 @@ export class AccountService {
   private static readonly STALE_REFRESH_MS = 10 * 60_000;
   /** Timestamp of the last fast quota check for the active account */
   private _lastActiveQuotaCheckTime: number = 0;
+  /** Anti-spam throttle for "no candidate available" warnings (key -> timestamp) */
+  private _lastNoCandidateNoticeAt = new Map<string, number>();
+  private static readonly NO_CANDIDATE_NOTICE_COOLDOWN_MS = 10 * 60_000;
 
   /** Manually fire the accounts changed event (e.g. after import) */
   public emitAccountsChanged(): void {
@@ -1821,8 +1824,11 @@ export class AccountService {
         // Notify UI: this account is done with updated data
         options?.onAccountDone?.(account.email, mergedBalances, status);
 
-        // Trigger low balance warning native notification if enabled
-        if (config.isLowCreditNotificationsEnabled() && !balanceInfo.hasError) {
+        // Check if we need to auto-rotate (and avoid popping up dozens of toasts during batch scans)
+        const currentActiveEmail = await this.getActiveAntigravityEmail();
+        const isCurrentActive = !!currentActiveEmail && isEmailMatch(account.email, currentActiveEmail);
+
+        if (config.isLowCreditNotificationsEnabled() && isCurrentActive && !balanceInfo.hasError) {
           const i18n = I18nService.getInstance();
           if (status === AccountStatus.DEPLETED) {
             vscode.window.showWarningMessage(i18n.t('notifications.depleted', { email: account.email }));
@@ -1838,14 +1844,10 @@ export class AccountService {
           }
         }
 
-        // Check if we need to auto-rotate
         const isAutoRotate = ExtensionConfig.getInstance().isAutoRotateEnabled();
-        if (isAutoRotate && status === AccountStatus.DEPLETED) {
-          const activeEmail = await this.getActiveAntigravityEmail();
-          if (activeEmail && isEmailMatch(account.email, activeEmail)) {
-            Logger.getInstance().info(`Active account ${account.email} is depleted and auto-rotate is enabled.`);
-            await this.triggerAutoRotation(account.email, true);
-          }
+        if (isAutoRotate && status === AccountStatus.DEPLETED && isCurrentActive) {
+          Logger.getInstance().info(`Active account ${account.email} is depleted and auto-rotate is enabled.`);
+          await this.triggerAutoRotation(account.email, true);
         }
       }
 
@@ -2518,9 +2520,14 @@ export class AccountService {
         if (isAutomatic) {
           guard.recordCooldown(depletedEmail, effectiveModel);
         }
-        vscode.window.showWarningMessage(
-          i18n.t('service.autoRotateNoCandidate', { email: depletedEmail })
-        );
+        const noticeKey = `${depletedEmail.toLowerCase()}|${effectiveModel || '*'}`;
+        const lastNotice = this._lastNoCandidateNoticeAt.get(noticeKey) || 0;
+        if (!isAutomatic || Date.now() - lastNotice >= AccountService.NO_CANDIDATE_NOTICE_COOLDOWN_MS) {
+          this._lastNoCandidateNoticeAt.set(noticeKey, Date.now());
+          vscode.window.showWarningMessage(
+            i18n.t('service.autoRotateNoCandidate', { email: depletedEmail })
+          );
+        }
         return;
       }
 

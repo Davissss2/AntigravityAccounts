@@ -129,7 +129,7 @@ export class ExtensionConfig {
    * Whether low credit notifications are enabled
    */
   isLowCreditNotificationsEnabled(): boolean {
-    return this.getConfig().get<boolean>('lowCreditNotificationsEnabled', true);
+    return this.getConfig().get<boolean>('lowCreditNotificationsEnabled', false);
   }
 
   /**
