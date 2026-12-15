@@ -266,6 +266,9 @@ export class StateDbService {
 
       storage['agy.onboarding.lastLoginUsername'] = email;
       storage['agy.onboarding.lastLoginIsGcpTos'] = String(isGcpTos);
+      // Antigravity IDE 2.10+ also reads/writes jetski.onboarding.* keys in the same storage blob
+      storage['jetski.onboarding.lastLoginUsername'] = email;
+      storage['jetski.onboarding.lastLoginIsGcpTos'] = String(isGcpTos);
 
       // ── Reopen the conversation that was active before the switch ──
       const indexKey = 'antigravity-multi-conversation-layout-v3-index';
@@ -1268,8 +1271,11 @@ inject().catch((err) => {
               const outer = JSON.parse(raw);
               const storageRaw = outer['antigravity-storage'];
               const storage = typeof storageRaw === 'string' ? JSON.parse(storageRaw) : storageRaw;
-              if (storage?.['agy.onboarding.lastLoginUsername']) {
-                const candidate = String(storage['agy.onboarding.lastLoginUsername']).trim().toLowerCase();
+              const rawEmail =
+                storage?.['jetski.onboarding.lastLoginUsername'] ||
+                storage?.['agy.onboarding.lastLoginUsername'];
+              if (rawEmail) {
+                const candidate = String(rawEmail).trim().toLowerCase();
                 if (candidate.includes('@')) agyEmail = candidate;
               }
             } catch {}
@@ -1523,8 +1529,11 @@ inject().catch((err) => {
               const outer = JSON.parse(raw);
               const storageRaw = outer['antigravity-storage'];
               const storage = typeof storageRaw === 'string' ? JSON.parse(storageRaw) : storageRaw;
-              if (storage?.['agy.onboarding.lastLoginUsername']) {
-                const candidate = String(storage['agy.onboarding.lastLoginUsername']).trim().toLowerCase();
+              const rawEmail =
+                storage?.['jetski.onboarding.lastLoginUsername'] ||
+                storage?.['agy.onboarding.lastLoginUsername'];
+              if (rawEmail) {
+                const candidate = String(rawEmail).trim().toLowerCase();
                 if (candidate.includes('@')) agyEmail = candidate;
               }
             } catch {}

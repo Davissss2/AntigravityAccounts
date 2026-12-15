@@ -18,6 +18,7 @@ import { Account, AccountStatus, AccountSummary } from './core/domain/models/acc
 import { AntigravityAccountApi, SwitchAccountOptions, AutoSwitchResult, ActiveAccountInfo, ExtensionSettingsConfig } from './api/extension-api';
 import { ChatResumeUtils } from './core/utils/chat-resume.utils';
 import { AutoRotateService } from './features/accounts/auto-rotate.service';
+import { AutoRotateGuardService } from './features/accounts/auto-rotate-guard.service';
 
 export * from './api/extension-api';
 
@@ -54,6 +55,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Antigr
   // the resume entry that belongs to its own project.
   try {
     const storageDir = PathUtils.getAntigravityDataPath(context);
+    AutoRotateGuardService.getInstance().initialize(storageDir);
     ChatResumeUtils.registerWindowPeer(storageDir);
     const peerTimer = setInterval(() => {
       try { ChatResumeUtils.registerWindowPeer(storageDir); } catch { /* best effort */ }
@@ -125,6 +127,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Antigr
       if (e.affectsConfiguration('antigravityAccount.language')) {
         updateLanguage();
       }
+      if (e.affectsConfiguration('antigravityAccount.autoRotateEnabled')) {
+        AutoRotateGuardService.getInstance().resetCircuitBreaker();
+      }
     })
   );
 
@@ -162,7 +167,7 @@ function registerCommands(
   const logger = Logger.getInstance();
   const config = ExtensionConfig.getInstance();
   let lastActiveEmail: string | null = null;
-  let lastActiveBalanceCheckTime = 0;
+  let lastActiveBalanceCheckTime = Date.now();
 
   // Initial reconciliation from SecretStorage (recovers any orphaned or desynchronized accounts)
   accountService.reconcileOrphanedSecretAccounts().catch((err) => {
@@ -274,9 +279,9 @@ function registerCommands(
         const autoRotate = AutoRotateService.getInstance();
 
         // Reactive watcher: if Auto-Rotate is enabled and the active chat hits a quota/capacity
-        // error in transcript or WAL, react immediately without waiting for the next polling tick.
+        // error in transcript, react immediately without waiting for the next polling tick.
         if (config.isAutoRotateEnabled()) {
-          const liveInterrupt = autoRotate.detectLiveChatQuotaInterrupt();
+          const liveInterrupt = autoRotate.detectLiveChatQuotaInterrupt(currentActive);
           if (liveInterrupt) {
             accountService.handleLiveChatQuotaInterrupt(currentActive, liveInterrupt).catch((err: unknown) => {
               logger.warn(`[Smart Auto-Rotate] Failed to handle live chat quota interruption for ${currentActive}`, err);

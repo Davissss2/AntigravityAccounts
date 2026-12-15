@@ -22,6 +22,8 @@ import { OAUTH, AUTH_PROVIDERS } from '../../core/constants/app.constants';
 import { ChatResumeUtils, RecentChatActivityResult } from '../../core/utils/chat-resume.utils';
 import { PathUtils } from '../../core/utils/path.utils';
 import { AutoRotateService, AutoRotationContext } from './auto-rotate.service';
+import { AutoRotateGuardService } from './auto-rotate-guard.service';
+import { selectVerifiedAutoRotateCandidate } from './auto-rotate-preflight';
 
 export class AccountService {
   private _onAccountsChanged = new vscode.EventEmitter<void>();
@@ -536,6 +538,9 @@ export class AccountService {
     );
 
     if (result === 'success') {
+      if (isManual) {
+        AutoRotateGuardService.getInstance().resetCircuitBreaker();
+      }
       try {
         await this.accountRepo.setActiveAccountEmail(email.toLowerCase());
       } catch { }
@@ -1351,6 +1356,18 @@ export class AccountService {
 
       if (balanceInfo.isRateLimited && !balanceInfo.isDepleted) {
         Logger.getInstance().warn(`Rate limit (429) detected during fast refresh for ${activeEmail}`);
+        return account;
+      }
+
+      // Never wipe cached balances or trigger rotation on transient startup/network errors
+      if (
+        balanceInfo.hasError &&
+        !balanceInfo.isAuthError &&
+        !balanceInfo.isDepleted &&
+        !balanceInfo.isIneligible &&
+        Object.keys(balanceInfo.balances || {}).length === 0
+      ) {
+        Logger.getInstance().warn(`Transient error during fast refresh for ${activeEmail}; preserving cached quota.`);
         return account;
       }
 
@@ -2351,6 +2368,15 @@ export class AccountService {
     if (this._isSwitching) {
       return;
     }
+    const guard = AutoRotateGuardService.getInstance();
+    const guardDecision = guard.evaluateAutoRotateGuard(activeEmail);
+    if (!guardDecision.allowed) {
+      Logger.getInstance().debug(
+        `[Smart Auto-Rotate] Ignoring live chat interrupt for ${activeEmail}: ${guardDecision.detail || guardDecision.reason}`
+      );
+      return;
+    }
+
     const autoRotate = AutoRotateService.getInstance();
     await autoRotate.markErrorSignatureHandled(interrupt.errorSignature);
 
@@ -2372,30 +2398,21 @@ export class AccountService {
     const refreshedAtMs = refreshed?.lastRefreshedAt ? Date.parse(refreshed.lastRefreshedAt) : 0;
     const apiVerifiedFresh = Number.isFinite(refreshedAtMs) && refreshedAtMs >= beforeRefreshMs - 2000;
 
-    if (refreshed) {
-      const targetDepleted = autoRotate.isTargetModelDepleted(refreshed, effectiveModel);
-      const usableQuota = this.getAccountUsableQuotaPercentage(refreshed, effectiveModel);
+    // Never blindly rotate any account (free or paid) unless the live API just confirmed depletion
+    if (!refreshed || !apiVerifiedFresh) {
+      Logger.getInstance().warn(
+        `[Smart Auto-Rotate] Aborted unverified rotation for ${activeEmail}: live API refresh did not confirm depletion.`
+      );
+      return;
+    }
 
-      // Never rotate away from an account whose live API just confirmed usable quota > 0%
-      if (apiVerifiedFresh && refreshed.status !== AccountStatus.DEPLETED && !targetDepleted && usableQuota > 0) {
-        Logger.getInstance().info(
-          `[Smart Auto-Rotate] Aborted rotation for ${activeEmail}: live API confirmed remaining quota (${usableQuota}%, plan=${refreshed.plan}, model=${effectiveModel || 'all'}).`
-        );
-        return;
-      }
-
-      // If API refresh failed (e.g., temporary 429/network blip), never blindly rotate away from a paid account
-      const isPaidPlan =
-        refreshed.plan === AccountPlan.ULTRA ||
-        refreshed.plan === AccountPlan.PRO ||
-        refreshed.plan === AccountPlan.PREMIUM ||
-        refreshed.plan === AccountPlan.ENTERPRISE;
-      if (!apiVerifiedFresh && isPaidPlan && refreshed.status !== AccountStatus.DEPLETED && !targetDepleted) {
-        Logger.getInstance().warn(
-          `[Smart Auto-Rotate] Skipped unverified rotation for paid account ${activeEmail} (plan=${refreshed.plan}) because live API check did not confirm depletion.`
-        );
-        return;
-      }
+    const targetDepleted = autoRotate.isTargetModelDepleted(refreshed, effectiveModel);
+    const usableQuota = this.getAccountUsableQuotaPercentage(refreshed, effectiveModel);
+    if (refreshed.status !== AccountStatus.DEPLETED && !targetDepleted && usableQuota > 0) {
+      Logger.getInstance().info(
+        `[Smart Auto-Rotate] Aborted rotation for ${activeEmail}: live API confirmed remaining quota (${usableQuota}%, plan=${refreshed.plan}, model=${effectiveModel || 'all'}).`
+      );
+      return;
     }
 
     await this.triggerAutoRotation(activeEmail, true, {
@@ -2420,9 +2437,40 @@ export class AccountService {
     }
 
     const config = ExtensionConfig.getInstance();
+    const guard = AutoRotateGuardService.getInstance();
+    const i18n = I18nService.getInstance();
+
     if (isAutomatic && config.isManualSwitchHeld(depletedEmail)) {
       Logger.getInstance().info(`[Auto-Switch] Auto-rotation paused: ${depletedEmail} was selected manually.`);
       return;
+    }
+
+    if (isAutomatic) {
+      const decision = guard.evaluateAutoRotateGuard(depletedEmail);
+      if (!decision.allowed) {
+        Logger.getInstance().warn(
+          `[Auto-Switch] Blocked by guard (${decision.reason}): ${decision.detail || 'loop protection'}`
+        );
+        if (decision.reason === 'circuit-breaker' && decision.shouldNotify) {
+          guard.markPauseNotified();
+          const actionDisable = i18n.t('service.autoRotateDisableAction');
+          const actionResume = i18n.t('service.autoRotateResumeAction');
+          vscode.window
+            .showWarningMessage(
+              i18n.t('service.autoRotateCircuitBreaker', { reason: decision.detail || 'loop protection' }),
+              actionDisable,
+              actionResume
+            )
+            .then(choice => {
+              if (choice === actionDisable) {
+                config.setAutoRotateEnabled(false).catch(() => {});
+              } else if (choice === actionResume) {
+                guard.resetCircuitBreaker();
+              }
+            });
+        }
+        return;
+      }
     }
 
     const allAccounts = await this.accountRepo.getAllAccounts();
@@ -2431,85 +2479,114 @@ export class AccountService {
       return;
     }
 
-    const autoRotate = AutoRotateService.getInstance();
-    const preferredModel = await this.accountRepo.getPreferredModel();
-    const effectiveModel = rotationContext?.targetModel ?? autoRotate.resolveEffectiveModel(preferredModel);
-    const nextAccount = await this.findBestAccountWithQuota(depletedEmail, undefined, effectiveModel);
-    const i18n = I18nService.getInstance();
-
-    if (!nextAccount) {
-      Logger.getInstance().warn(
-        `Active account ${depletedEmail} is depleted (model=${effectiveModel || 'all'}), and no other healthy accounts with quota are available.`
-      );
-      vscode.window.showWarningMessage(
-        i18n.t('service.autoRotateNoCandidate', { email: depletedEmail })
-      );
+    if (isAutomatic && !guard.acquireSwitchLock(depletedEmail)) {
+      Logger.getInstance().info('[Auto-Switch] Skipped: another Antigravity window already holds the switch lock.');
       return;
     }
 
     this._isSwitching = true;
-    Logger.getInstance().info(
-      `[Auto-Switch] Selected best candidate ${nextAccount.email} for depleted ${depletedEmail} (model=${effectiveModel || 'all'}, source=${rotationContext?.triggerSource || 'default'})`
-    );
-
-    // The resume marker (one entry per open window) is written by StateDbService right
-    // before closing, because only there is the full window list known. Nothing to do
-    // here beyond deciding whether the switch was triggered by depleted quota.
-
-    // Configurable pre-switch notice countdown (default 0s = instant reload)
-    const noticeSeconds = config.getNoticeDurationSeconds();
-    if (noticeSeconds > 0) {
-      let isCancelled = false;
-      await new Promise<void>((resolve) => {
-        let remaining = noticeSeconds;
-        const msg = vscode.window.showInformationMessage(
-          `[Auto-Switch] Switching to ${nextAccount.email} in ${remaining}s...`,
-          'Cancel'
-        );
-        const timer = setInterval(() => {
-          remaining--;
-          if (remaining <= 0) {
-            clearInterval(timer);
-            resolve();
-          }
-        }, 1000);
-
-        msg.then(choice => {
-          if (choice === 'Cancel') {
-            isCancelled = true;
-            clearInterval(timer);
-            resolve();
-          }
-        });
-      });
-
-      if (isCancelled) {
-        Logger.getInstance().info('Auto-rotation cancelled by user via notice countdown.');
-        this._isSwitching = false;
-        return;
-      }
-    }
+    let didTriggerRestart = false;
 
     try {
-      await autoRotate.recordRotationOut(depletedEmail, effectiveModel);
-      const tried = new Set<string>([depletedEmail.toLowerCase()]);
-      let candidate: Account | null = nextAccount;
-      for (let attempt = 0; attempt < 3 && candidate; attempt++) {
-        tried.add(candidate.email.toLowerCase());
-        const res = await this.switchAccountWorkflow(candidate.email, {
-          skipPrompt: true,
-          reason: 'depleted',
-          conversationId: rotationContext?.conversationId,
-          forceChatResume: rotationContext?.forceChatResume
-        });
-        if (res === 'success' || res === 'cancelled') {
-          break;
+      const autoRotate = AutoRotateService.getInstance();
+      const preferredModel = await this.accountRepo.getPreferredModel();
+      const effectiveModel = rotationContext?.targetModel ?? autoRotate.resolveEffectiveModel(preferredModel);
+
+      // Verify candidate quota LIVE before closing Antigravity so stale/depleted accounts
+      // never cause a domino restart chain across the account list.
+      const nextAccount = isAutomatic
+        ? await selectVerifiedAutoRotateCandidate(
+            {
+              accountRepo: this.accountRepo,
+              authService: this.authService,
+              balanceService: this.balanceService,
+              isPermanentRevocation: isPermanentTokenRevocation,
+              determineStatus: (info, pref, toks) => this.determineAccountStatus(info, pref, toks),
+              getUsableQuota: (acc, model) => this.getAccountUsableQuotaPercentage(acc, model),
+              notifyChanged: () => this._onAccountsChanged.fire()
+            },
+            depletedEmail,
+            effectiveModel,
+            preferredModel
+          )
+        : await this.findBestAccountWithQuota(depletedEmail, undefined, effectiveModel);
+
+      if (!nextAccount) {
+        Logger.getInstance().warn(
+          `Active account ${depletedEmail} is depleted (model=${effectiveModel || 'all'}), and no other verified healthy accounts with quota are available.`
+        );
+        if (isAutomatic) {
+          guard.recordCooldown(depletedEmail, effectiveModel);
         }
-        Logger.getInstance().warn(`[Auto-Switch] Candidate ${candidate.email} failed during switch; trying next healthy account...`);
-        candidate = await this.findBestAccountWithQuota(depletedEmail, tried, effectiveModel);
+        vscode.window.showWarningMessage(
+          i18n.t('service.autoRotateNoCandidate', { email: depletedEmail })
+        );
+        return;
+      }
+
+      Logger.getInstance().info(
+        `[Auto-Switch] Verified candidate ${nextAccount.email} for depleted ${depletedEmail} (model=${effectiveModel || 'all'}, source=${rotationContext?.triggerSource || 'default'})`
+      );
+
+      // Configurable pre-switch notice countdown (default 0s = instant reload)
+      const noticeSeconds = config.getNoticeDurationSeconds();
+      if (noticeSeconds > 0) {
+        let isCancelled = false;
+        await new Promise<void>((resolve) => {
+          let remaining = noticeSeconds;
+          const msg = vscode.window.showInformationMessage(
+            `[Auto-Switch] Switching to ${nextAccount.email} in ${remaining}s...`,
+            'Cancel'
+          );
+          const timer = setInterval(() => {
+            remaining--;
+            if (remaining <= 0) {
+              clearInterval(timer);
+              resolve();
+            }
+          }, 1000);
+
+          msg.then(choice => {
+            if (choice === 'Cancel') {
+              isCancelled = true;
+              clearInterval(timer);
+              resolve();
+            }
+          });
+        });
+
+        if (isCancelled) {
+          Logger.getInstance().info('Auto-rotation cancelled by user via notice countdown.');
+          return;
+        }
+      }
+
+      // Persist rotation commit atomically to disk BEFORE triggering quit/restart
+      guard.recordRotationCommit(
+        depletedEmail,
+        nextAccount.email,
+        effectiveModel,
+        rotationContext?.triggerSource || 'default'
+      );
+
+      const res = await this.switchAccountWorkflow(nextAccount.email, {
+        skipPrompt: true,
+        reason: 'depleted',
+        conversationId: rotationContext?.conversationId,
+        forceChatResume: rotationContext?.forceChatResume
+      });
+      if (res === 'success') {
+        didTriggerRestart = true;
+      } else {
+        Logger.getInstance().warn(
+          `[Auto-Switch] Switch to verified candidate ${nextAccount.email} ended with status=${res}.`
+        );
       }
     } finally {
       this._isSwitching = false;
+      if (!didTriggerRestart) {
+        guard.releaseSwitchLock();
+      }
     }
   }
 }

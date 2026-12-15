@@ -9,15 +9,14 @@
 import { Account, AccountStatus } from '../../core/domain/models/account.model';
 import { ExtensionConfig } from '../../core/config/extension.config';
 import { isEmailMatch } from '../../core/utils/account.utils';
-import { getModelBalanceValue, normalizeModelKey } from '../../core/utils/model.utils';
+import { getModelBalanceValue } from '../../core/utils/model.utils';
 import { getPlanSortWeight } from '../../core/utils/plan.utils';
 import { ChatResumeUtils, RecentChatActivityResult } from '../../core/utils/chat-resume.utils';
 import { Logger } from '../../core/utils/logger';
+import { AutoRotateGuardService } from './auto-rotate-guard.service';
 
-const COOLDOWN_STATE_KEY = 'antigravityAccount.rotationCooldowns';
-const HANDLED_ERROR_STATE_KEY = 'antigravityAccount.handledChatErrorSignatures';
 const DEFAULT_COOLDOWN_MS = 10 * 60_000;
-const MAX_HANDLED_SIGNATURES = 25;
+const STARTUP_ERROR_SKEW_MS = 5_000;
 
 export interface AutoRotationContext {
   targetModel?: string | null;
@@ -26,15 +25,8 @@ export interface AutoRotationContext {
   triggerSource?: 'quota-poll' | 'transcript-error' | 'refresh';
 }
 
-interface RotationCooldownEntry {
-  email: string;
-  modelKey: string;
-  until: number;
-}
-
 export class AutoRotateService {
   private static instance: AutoRotateService;
-  private memoryHandledSignatures = new Set<string>();
   private lastChatProbeTime = 0;
   private cachedChatActivity: RecentChatActivityResult | null = null;
 
@@ -45,22 +37,6 @@ export class AutoRotateService {
       AutoRotateService.instance = new AutoRotateService();
     }
     return AutoRotateService.instance;
-  }
-
-  private getGlobalState() {
-    try {
-      return ExtensionConfig.getInstance().getContext().globalState;
-    } catch {
-      return null;
-    }
-  }
-
-  private normalizeTargetModelKey(model?: string | null): string {
-    if (!model) {
-      return '*';
-    }
-    const normalized = normalizeModelKey(model).trim().toLowerCase();
-    return normalized || model.trim().toLowerCase() || '*';
   }
 
   /**
@@ -108,99 +84,79 @@ export class AutoRotateService {
     return modelQuota === 0;
   }
 
-  private readActiveCooldowns(): RotationCooldownEntry[] {
-    const state = this.getGlobalState();
-    if (!state) {
-      return [];
-    }
-    const now = Date.now();
-    const raw = state.get<RotationCooldownEntry[]>(COOLDOWN_STATE_KEY, []);
-    return Array.isArray(raw) ? raw.filter(e => e && typeof e.email === 'string' && e.until > now) : [];
-  }
-
   async recordRotationOut(fromEmail: string, targetModel?: string | null, cooldownMs: number = DEFAULT_COOLDOWN_MS): Promise<void> {
-    const state = this.getGlobalState();
-    if (!state || !fromEmail) {
+    if (!fromEmail) {
       return;
     }
-    const modelKey = this.normalizeTargetModelKey(targetModel);
-    const lowerEmail = fromEmail.trim().toLowerCase();
-    const active = this.readActiveCooldowns().filter(
-      e => !(e.email === lowerEmail && (e.modelKey === modelKey || e.modelKey === '*'))
-    );
-    active.push({ email: lowerEmail, modelKey, until: Date.now() + cooldownMs });
-    await state.update(COOLDOWN_STATE_KEY, active);
+    AutoRotateGuardService.getInstance().recordCooldown(fromEmail, targetModel, cooldownMs);
   }
 
   isOnCooldown(email: string, targetModel?: string | null): boolean {
-    const lowerEmail = email.trim().toLowerCase();
-    const modelKey = this.normalizeTargetModelKey(targetModel);
-    return this.readActiveCooldowns().some(
-      e => e.email === lowerEmail && (e.modelKey === '*' || e.modelKey === modelKey)
-    );
-  }
-
-  private readHandledSignatures(): string[] {
-    const state = this.getGlobalState();
-    const persisted = state ? state.get<string[]>(HANDLED_ERROR_STATE_KEY, []) : [];
-    const merged = new Set<string>([...(Array.isArray(persisted) ? persisted : []), ...this.memoryHandledSignatures]);
-    return [...merged];
+    return AutoRotateGuardService.getInstance().isOnCooldown(email, targetModel);
   }
 
   isErrorSignatureHandled(signature?: string): boolean {
-    if (!signature) {
-      return false;
-    }
-    if (this.memoryHandledSignatures.has(signature)) {
-      return true;
-    }
-    return this.readHandledSignatures().includes(signature);
+    return AutoRotateGuardService.getInstance().isErrorSignatureHandled(signature);
   }
 
   async markErrorSignatureHandled(signature?: string): Promise<void> {
-    if (!signature) {
-      return;
-    }
-    this.memoryHandledSignatures.add(signature);
-    const state = this.getGlobalState();
-    if (!state) {
-      return;
-    }
-    const list = this.readHandledSignatures().filter(s => s !== signature);
-    list.push(signature);
-    await state.update(HANDLED_ERROR_STATE_KEY, list.slice(-MAX_HANDLED_SIGNATURES));
+    AutoRotateGuardService.getInstance().markErrorSignatureHandled(signature);
   }
 
   /**
-   * Detects a fresh, unhandled quota/capacity interruption in the live chat transcript or WAL.
+   * Detects a fresh, unhandled quota/capacity interruption in the live chat transcript.
+   * Strictly ignores historical errors predating IDE startup or the last rotation, and
+   * uses transcript/error timestamps rather than SQLite WAL mtime (which gets touched on boot).
    */
-  detectLiveChatQuotaInterrupt(): RecentChatActivityResult | null {
+  detectLiveChatQuotaInterrupt(activeEmail?: string): RecentChatActivityResult | null {
+    const guard = AutoRotateGuardService.getInstance();
+    const decision = guard.evaluateAutoRotateGuard(activeEmail || '');
+    if (!decision.allowed) {
+      return null;
+    }
+
     const config = ExtensionConfig.getInstance();
     const timeoutSec = config.getAutoResumeTimeoutSeconds();
     const activity = this.getRecentChatActivity(true);
     const maxAgeSec = Math.max(120, timeoutSec);
 
-    if (!activity.isQuotaError || activity.elapsedSec > maxAgeSec) {
+    if (!activity.isQuotaError || !activity.errorSignature) {
       return null;
     }
-    if (activity.errorSignature && this.isErrorSignatureHandled(activity.errorSignature)) {
+
+    // Measure error age from the actual ERROR_MESSAGE timestamp or transcript file mtime,
+    // NOT from SQLite WAL mtime (Antigravity touches .db/.db-wal whenever the IDE opens/closes).
+    const errorTimeMs = activity.errorTimestampMs || activity.transcriptMtimeMs || 0;
+    const errorAgeSec = errorTimeMs > 0 ? Math.max(0, Math.round((Date.now() - errorTimeMs) / 1000)) : Infinity;
+    if (errorAgeSec > maxAgeSec) {
+      return null;
+    }
+
+    // Never react to an error recorded before this IDE session started or before the last auto-switch
+    const minFreshTimeMs = Math.max(guard.getActivatedAt() - STARTUP_ERROR_SKEW_MS, guard.getLastRotationTime());
+    if (errorTimeMs < minFreshTimeMs) {
+      return null;
+    }
+
+    if (this.isErrorSignatureHandled(activity.errorSignature)) {
       return null;
     }
     Logger.getInstance().info(
-      `[Smart Auto-Rotate] Fresh chat quota interruption detected: conv=${activity.conversationId || '-'}, model=${activity.activeModel || '-'}, age=${activity.elapsedSec}s`
+      `[Smart Auto-Rotate] Fresh chat quota interruption detected: conv=${activity.conversationId || '-'}, model=${activity.activeModel || '-'}, errorAge=${errorAgeSec}s`
     );
     return activity;
   }
 
   /**
    * Selects the smartest healthy candidate with remaining quota for the target model.
-   * Avoids accounts on rotation cooldown and rejects accounts with 0% on the target model.
+   * Strictly excludes accounts on rotation cooldown so ping-pong loops are impossible.
    */
   findBestCandidate(
     allAccounts: Account[],
     currentEmail: string,
     targetModel?: string | null,
-    excludedEmails?: Set<string>
+    excludedEmails?: Set<string>,
+    respectCooldown: boolean = true
   ): Account | null {
     const baseCandidates = allAccounts.filter(
       a =>
@@ -217,9 +173,13 @@ export class AutoRotateService {
       return null;
     }
 
-    // Prefer accounts not on cooldown; only fall back to cooled-down accounts if nothing else exists
-    const freshCandidates = baseCandidates.filter(a => !this.isOnCooldown(a.email, targetModel));
-    const pool = freshCandidates.length > 0 ? freshCandidates : baseCandidates;
+    // Strict anti-ping-pong: never fall back to recently rotated-out accounts
+    const pool = respectCooldown
+      ? baseCandidates.filter(a => !this.isOnCooldown(a.email, targetModel))
+      : baseCandidates;
+    if (pool.length === 0) {
+      return null;
+    }
 
     const scored = pool.map(acc => {
       let maxQuota = 0;

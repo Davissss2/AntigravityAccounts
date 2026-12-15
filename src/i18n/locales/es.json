@@ -297,7 +297,10 @@
     "scopeMissingSwitch": "A la cuenta {{email}} le falta el permiso del agente de Antigravity. Usa «Volver a autorizar» en su tarjeta para arreglarlo sin borrarla.",
     "autoCapturedAccount": "Cuenta de Antigravity detectada y guardada automáticamente: {{email}}",
     "autoRotateNoCandidate": "Cuota agotada en {{email}}. No hay otras cuentas disponibles con cuota restante.",
-    "autoRotateCountdown": "Cuota agotada en {{email}}. Cambiando automáticamente a {{nextEmail}} en {{seconds}}s..."
+    "autoRotateCountdown": "Cuota agotada en {{email}}. Cambiando automáticamente a {{nextEmail}} en {{seconds}}s...",
+    "autoRotateCircuitBreaker": "Auto-cambio pausado durante 15 minutos para evitar un bucle de reinicios ({{reason}}).",
+    "autoRotateDisableAction": "Desactivar Auto-Cambio",
+    "autoRotateResumeAction": "Reanudar ahora"
   },
   "stateDb": {
     "outdatedAntigravity": "La versión instalada de Antigravity es anterior a la {{minVersion}} y no es compatible.\nActualiza Antigravity a la versión {{minVersion}} o posterior para utilizar el cambio de cuenta.",

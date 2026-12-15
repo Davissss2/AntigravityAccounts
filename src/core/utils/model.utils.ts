@@ -132,6 +132,10 @@ export function getModelBalanceEntry(
   }
 
   if (candidates.length > 0) {
+    const exact = candidates.find(c => c.rawKey.toLowerCase() === lowerTarget);
+    if (exact) {
+      return { key: exact.key, value: exact.value, resetTime: exact.resetTime };
+    }
     const canonical = candidates.find(c => c.rawKey.includes('tiered'));
     if (canonical) {
       return { key: canonical.key, value: canonical.value, resetTime: canonical.resetTime };

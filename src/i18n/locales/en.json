@@ -297,7 +297,10 @@
     "scopeMissingSwitch": "Account {{email}} is missing the Antigravity agent permission. Use Re-authorize on its card to fix it in place.",
     "autoCapturedAccount": "Antigravity account automatically detected and saved: {{email}}",
     "autoRotateNoCandidate": "Quota depleted on {{email}}. No other accounts available with remaining quota.",
-    "autoRotateCountdown": "Quota depleted on {{email}}. Auto-switching to {{nextEmail}} in {{seconds}}s..."
+    "autoRotateCountdown": "Quota depleted on {{email}}. Auto-switching to {{nextEmail}} in {{seconds}}s...",
+    "autoRotateCircuitBreaker": "Auto-switch paused for 15 minutes to prevent a restart loop ({{reason}}).",
+    "autoRotateDisableAction": "Disable Auto-Switch",
+    "autoRotateResumeAction": "Resume Now"
   },
   "stateDb": {
     "outdatedAntigravity": "Installed Antigravity version is older than {{minVersion}} and not supported.\nPlease update Antigravity to version {{minVersion}} or newer to use account switching.",

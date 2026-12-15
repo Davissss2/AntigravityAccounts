@@ -30,6 +30,8 @@ export interface RecentChatActivityResult {
   conversationId?: string;
   activeModel?: string;
   errorSignature?: string;
+  errorTimestampMs?: number;
+  transcriptMtimeMs?: number;
   lastActivityMs: number;
 }
 
@@ -160,6 +162,8 @@ export class ChatResumeUtils {
         conversationId: latestConversationId,
         activeModel: tail.lastModel,
         errorSignature,
+        errorTimestampMs: tail.errorTimestampMs,
+        transcriptMtimeMs: chosen.transcriptMtime,
         lastActivityMs: latestMtime
       };
     } catch (err: unknown) {

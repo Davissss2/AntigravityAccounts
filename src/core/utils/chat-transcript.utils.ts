@@ -51,6 +51,34 @@ export interface TranscriptTailInspection {
   lastModel?: string;
   lastStepIndex?: number;
   errorSignature?: string;
+  errorTimestampMs?: number;
+}
+
+function parseEntryTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e12 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+function shortTextHash(text: string): string {
+  let hash = 2166136261;
+  const sample = text.slice(0, 200);
+  for (let i = 0; i < sample.length; i++) {
+    hash ^= sample.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
 }
 
 function extractEntryText(entry: Record<string, unknown>): string {
@@ -213,7 +241,8 @@ export function inspectTranscriptTail(transcriptPath: string): TranscriptTailIns
       inspectedTurns++;
       if (hasQuotaSignal(entry)) {
         result.isQuotaError = true;
-        const stepId = entry.step_index ?? entry.created_at ?? i;
+        result.errorTimestampMs = parseEntryTimestampMs(entry.created_at ?? entry.timestamp);
+        const stepId = entry.step_index ?? entry.created_at ?? shortTextHash(extractEntryText(entry));
         result.errorSignature = `${stepId}:${type}:${String(entry.status || '')}`;
         break;
       }

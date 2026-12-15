@@ -5,6 +5,19 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.81] - 2026-12-15
+
+### Arreglado
+- **Eliminado bucle infinito de auto-cambio de cuentas al reiniciar Antigravity (y crashes derivados):**
+  - **Nuevo escudo persistente en disco (`auto-rotate-guard.service.ts` + `auto-rotate-guard.storage.ts`):** persiste atomicamente en `.auto-rotate-guard.json` el historial de rotaciones, cooldowns, firmas de error ya gestionadas y un bloqueo multi-ventana (evitando que `workbench.action.quit` / `taskkill /F` pierdan estado en `globalState` o que dos ventanas disparen cambios simultaneos).
+  - **Periodo de gracia al arrancar (20s) y post-rotacion (45s) + Circuit Breaker anti-bucle:** bloquea rotaciones prematuras al abrir Antigravity, detecta cambios atascados donde la cuenta activa no cambio tras reiniciar, y pausa la auto-rotacion 15 minutos con aviso accionable (`Disable Auto-Switch` / `Resume Now`) si se detectan >=2 rotaciones en 3 min o >=4 en 15 min.
+  - **Verificacion pre-vuelo en vivo (`auto-rotate-preflight.ts`):** comprueba en tiempo real la cuota (`fetchAvailableModels`) y elegibilidad del candidato antes de cerrar/reiniciar Antigravity; descarta y actualiza cuentas con cache obsoleta al 0%, expiradas o no elegibles sin provocar reinicios en cadena.
+  - **Cooldown estricto (`auto-rotate.service.ts`):** `findBestCandidate` ya nunca recae sobre cuentas en cooldown cuando no quedan candidatos frescos.
+  - **Aislamiento de errores historicos en chat (`chat-transcript.utils.ts`, `chat-resume.utils.ts`, `auto-rotate.service.ts`):** evalua la frescura del error por su timestamp real (`created_at` / `transcriptMtimeMs`) en lugar del `mtime` del `.db-wal` (que el IDE toca al abrir/cerrar), ignorando errores previos al arranque o a la ultima rotacion. Ademas `handleLiveChatQuotaInterrupt` exige confirmacion en vivo de la API para todas las cuentas (gratuitas y de pago) y `refreshActiveAccountFast` preserva el saldo cacheado ante fallos transitorios de red.
+- **Compatibilidad Antigravity IDE 2.10.0 y catalogo de modelos actualizado:**
+  - **`state-db.service.ts`:** sincroniza y lee tambien `jetski.onboarding.lastLoginUsername` y `jetski.onboarding.lastLoginIsGcpTos` junto a `agy.onboarding.*`.
+  - **`model.utils.ts` y `model-catalog.constants.ts`:** prioridad de coincidencia exacta de clave antes de `-tiered`, y soporte explicito para `gemini-4-neon-*`, `gemini-4-hydrogen-*`, `claude-sonnet-5-5-high/medium/low`, `claude-opus-5-5-high/medium/low` y `gemini-nano-banana-3`.
+
 ## [0.3.80] - 2026-12-01
 
 ### Arreglado
