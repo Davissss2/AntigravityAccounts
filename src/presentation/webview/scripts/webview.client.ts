@@ -127,9 +127,16 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
           }
           
           // vscode is now defined in the first script tag globally to allow window.onerror logging before this script runs.
-          let state = vscode.getState() || { activeModels: {} };
-          if (!state) state = { activeModels: {} };
+          let state = vscode.getState() || { activeModels: {}, expandedWrappers: [] };
+          if (!state) state = { activeModels: {}, expandedWrappers: [] };
           if (!state.activeModels) state.activeModels = {};
+          if (!Array.isArray(state.expandedWrappers)) state.expandedWrappers = [];
+
+          function persistWebviewState(patch) {
+            const current = vscode.getState() || {};
+            state = { ...current, ...state, ...patch };
+            vscode.setState(state);
+          }
 
           function applyLiveTheme(theme) {
             if (!theme) return;
@@ -141,10 +148,41 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
           function toggleModels(headerElement, wrapperId) {
             const wrapper = document.getElementById(wrapperId);
             if (wrapper) {
-              wrapper.classList.toggle('expanded');
-              headerElement.classList.toggle('expanded');
+              const isExpanded = wrapper.classList.toggle('expanded');
+              headerElement.classList.toggle('expanded', isExpanded);
+              const nextExpanded = new Set(Array.isArray(state.expandedWrappers) ? state.expandedWrappers : []);
+              if (isExpanded) {
+                nextExpanded.add(wrapperId);
+              } else {
+                nextExpanded.delete(wrapperId);
+              }
+              persistWebviewState({ expandedWrappers: Array.from(nextExpanded) });
             }
           }
+
+          (function restoreExpandedAndScrollState() {
+            const expandedIds = Array.isArray(state.expandedWrappers) ? state.expandedWrappers : [];
+            expandedIds.forEach(wrapperId => {
+              const wrapper = document.getElementById(wrapperId);
+              if (wrapper) {
+                wrapper.classList.add('expanded');
+                const header = wrapper.previousElementSibling;
+                if (header && header.classList.contains('collapse-header')) {
+                  header.classList.add('expanded');
+                }
+              }
+            });
+            if (typeof state.scrollY === 'number' && state.scrollY > 0) {
+              requestAnimationFrame(() => window.scrollTo(0, state.scrollY));
+            }
+            let scrollSaveTimer = null;
+            window.addEventListener('scroll', () => {
+              if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+              scrollSaveTimer = setTimeout(() => {
+                persistWebviewState({ scrollY: window.scrollY || 0 });
+              }, 120);
+            }, { passive: true });
+          })();
 
           function handleSwitchAccount(btn, email) {
             if (btn.disabled) return;
@@ -226,7 +264,7 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
             const labelDisplay = document.getElementById('sortLabelDisplay');
             if (labelDisplay) {
               const selectedText = select.options[select.selectedIndex].text;
-              labelDisplay.innerHTML = '<span class="toolbar-label-prefix">${i18n.t('webview.sortBy')}: </span><span class="toolbar-value" style="color: var(--text-primary); font-size: 0.78rem; font-weight: 500; text-transform: none; margin-inline-start: 4px;">' + selectedText + '</span>';
+              labelDisplay.textContent = selectedText;
             }
             vscode.postMessage({
               command: 'saveSettings',
@@ -619,12 +657,10 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
               
               // Track focus state to restore it after re-renders
               input.addEventListener('focus', () => {
-                const st = vscode.getState() || {};
-                vscode.setState({ ...st, searchFocused: true });
+                persistWebviewState({ searchFocused: true });
               });
               input.addEventListener('blur', () => {
-                const st = vscode.getState() || {};
-                vscode.setState({ ...st, searchFocused: false });
+                persistWebviewState({ searchFocused: false });
               });
 
               // Restore search query from provider state
@@ -753,7 +789,7 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
                 pendingModelKey = null;
                 
                 state.activeModels[email] = modelKey;
-                vscode.setState(state);
+                persistWebviewState({ activeModels: state.activeModels });
                 applyActiveModels();
                 
                 document.querySelectorAll('.model-card').forEach(c => {
@@ -1220,13 +1256,32 @@ export function getWebviewClientScript(opts: WebviewClientScriptOptions): string
 
           function openLeaksModal() {
             const m = document.getElementById('leaksModal');
-            if (m) m.style.display = 'flex';
+            if (m) {
+              m.style.display = 'flex';
+              vscode.postMessage({ command: 'leaksOpened' });
+            }
           }
 
           function closeLeaksModal() {
             const m = document.getElementById('leaksModal');
-            if (m) m.style.display = 'none';
+            if (m) {
+              m.style.display = 'none';
+              vscode.postMessage({ command: 'leaksClosed' });
+            }
           }
+
+          document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            const leaksModal = document.getElementById('leaksModal');
+            if (leaksModal && leaksModal.style.display !== 'none') {
+              closeLeaksModal();
+              return;
+            }
+            const settingsModal = document.getElementById('settingsModal');
+            if (settingsModal && settingsModal.style.display !== 'none') {
+              closeSettings();
+            }
+          });
 
           function startEditAlias(email) {
             const safeId = email.replace(/[@.]/g, '-');

@@ -18,12 +18,14 @@ import { DeviceProfile } from '../../core/domain/models/device-profile.model';
 import { Workflow } from '../../core/domain/models/workflow.model';
 import { CryptoUtils } from '../../core/utils/crypto.utils';
 import { ExtensionConfig } from '../../core/config/extension.config';
-import { getFriendlyModelName, normalizeModelKey, getModelBalanceValue, getModelBalanceEntry } from '../../core/utils/model.utils';
+import { normalizeModelKey, getModelBalanceValue, getModelBalanceEntry } from '../../core/utils/model.utils';
 import { isEmailMatch } from '../../core/utils/account.utils';
 import { getPlanSortWeight } from '../../core/utils/plan.utils';
 import { getWebviewStyles } from '../webview/styles/webview.styles';
 import { getModalsHtml } from '../webview/templates/modals.template';
 import { renderAccountCardHtml } from '../webview/templates/account-card.template';
+import { renderSidebarControlsHtml } from '../webview/templates/sidebar-controls.template';
+import { parseAccountBalances } from '../webview/utils/account-card-balances.utils';
 import { getWebviewClientScript } from '../webview/scripts/webview.client';
 import {
   pickImportWorkflowTarget,
@@ -102,6 +104,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
 
   /** Guard flags to prevent full HTML re-render from kicking the user out of active UI modals or input fields */
   private _isSettingsOpen: boolean = false;
+  private _isLeaksOpen: boolean = false;
   private _isEditingAlias: boolean = false;
   private _pendingRefreshAfterInteraction: boolean = false;
 
@@ -276,6 +279,16 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
           break;
         case 'settingsClosed':
           this._isSettingsOpen = false;
+          if (this._pendingRefreshAfterInteraction) {
+            this._pendingRefreshAfterInteraction = false;
+            await this.refresh();
+          }
+          break;
+        case 'leaksOpened':
+          this._isLeaksOpen = true;
+          break;
+        case 'leaksClosed':
+          this._isLeaksOpen = false;
           if (this._pendingRefreshAfterInteraction) {
             this._pendingRefreshAfterInteraction = false;
             await this.refresh();
@@ -929,9 +942,9 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
   public async refresh(): Promise<void> {
     this.reconcileRefreshProgress();
 
-    if (this._isSettingsOpen || this._isEditingAlias) {
+    if (this._isSettingsOpen || this._isLeaksOpen || this._isEditingAlias) {
       this._pendingRefreshAfterInteraction = true;
-      Logger.getInstance().debug('Skipping full webview HTML re-render because user is interacting with settings or editing alias.');
+      Logger.getInstance().debug('Skipping full webview HTML re-render because user is interacting with modal or editing alias.');
       return;
     }
 
@@ -1832,28 +1845,12 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
     }
 
     // ── Preferred Model Resolution ──
-    // Extract available model keys from all accounts with balances (after filtering)
-    // and guarantee that standard IDE models are always present in the list.
-    const availableModelKeysSet = new Set<string>([
-      'Sonnet 5.5',
-      'Opus 5.5',
-      'Sonnet 4.6',
-      'Opus 4.6',
-      '3.8 Flash (High)',
-      '3.8 Flash (Med)',
-      '3.7 Flash',
-      '3.1 Pro (Low)',
-      '3.1 Pro (High)',
-      '3.5 Flash (Med)',
-      '3.5 Flash (High)',
-      'Gemini 4 Hydrogen',
-      'Gemini 4 Neon',
-      'GPT-OSS 120B'
-    ]);
+    // Extract real models dynamically from scanned account balances (no hardcoded stale catalog).
+    const availableModelKeysSet = new Set<string>();
 
     accounts.forEach(a => {
       if (a.balances) {
-        this.extractFilteredModelKeys(a.balances).forEach(k => availableModelKeysSet.add(k));
+        parseAccountBalances(a.balances).processedModels.forEach(m => availableModelKeysSet.add(m.key));
       }
     });
 
@@ -1878,12 +1875,17 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
     // Read stored preference (null = never set, "" = explicitly none)
     let preferredModel = await this.accountRepo.getPreferredModel();
 
-    // Normalize legacy names or raw model IDs to the new shortened names
+    // Preserve real API displayName if present in availableModelKeys; only migrate legacy raw IDs
     if (preferredModel) {
-      const normalized = normalizeModelKey(preferredModel);
-      if (normalized && normalized !== preferredModel) {
-        preferredModel = normalized;
-        await this.accountRepo.setPreferredModel(normalized); // Migrate in storage
+      const exactAvailable = availableModelKeys.find(k => k.toLowerCase() === preferredModel!.toLowerCase());
+      if (exactAvailable) {
+        preferredModel = exactAvailable;
+      } else {
+        const normalized = normalizeModelKey(preferredModel);
+        if (normalized && normalized !== preferredModel) {
+          preferredModel = normalized;
+          await this.accountRepo.setPreferredModel(normalized); // Migrate in storage
+        }
       }
     }
 
@@ -1892,7 +1894,9 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       preferredModel = this.findNewestClaudeKey(availableModelKeys) || '';
       await this.accountRepo.setPreferredModel(preferredModel);
     }
-    const effectivePreferred = preferredModel ? normalizeModelKey(preferredModel) : '';
+    const effectivePreferred = preferredModel
+      ? (availableModelKeys.find(k => k.toLowerCase() === preferredModel!.toLowerCase()) || normalizeModelKey(preferredModel))
+      : '';
 
     // Count accounts with quota > 0
     let withQuotaCount = 0;
@@ -1959,93 +1963,23 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       </div>
     `;
 
-    // Generate Workflows Navigation Bar HTML
-    const totalAccounts = accounts.length;
-    const uncategorizedCount = accounts.filter(a => !a.workflow).length;
-
-    let workflowChipsHtml = `
-      <button class="workflow-chip ${!activeWorkflowId || activeWorkflowId === 'all' ? 'active' : ''}" data-workflow-id="all" onclick="selectWorkflowFilter('all')">
-        <span>${i18n.t('workflows.all')}</span>
-        <span class="workflow-chip-count">${totalAccounts}</span>
-      </button>
-    `;
-
-    for (const wf of this._workflows) {
-      const count = accounts.filter(a => a.workflow === wf.id).length;
-      const isActive = activeWorkflowId === wf.id;
-      workflowChipsHtml += `
-        <div class="workflow-chip ${isActive ? 'active' : ''}" data-workflow-id="${wf.id}" onclick="selectWorkflowFilter('${wf.id}')">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span>${wf.name}</span>
-          <span class="workflow-chip-count">${count}</span>
-          <span class="workflow-chip-btn" onclick="showWorkflowActions(event, '${wf.id}', '${wf.name.replace(/'/g, "\\'")}')" title="${i18n.t('accounts.more')}">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
-          </span>
-        </div>
-      `;
-    }
-
-    if (uncategorizedCount > 0 && this._workflows.length > 0) {
-      const isActive = activeWorkflowId === 'uncategorized';
-      workflowChipsHtml += `
-        <button class="workflow-chip ${isActive ? 'active' : ''}" data-workflow-id="uncategorized" onclick="selectWorkflowFilter('uncategorized')">
-          <span>${i18n.t('workflows.uncategorized')}</span>
-          <span class="workflow-chip-count">${uncategorizedCount}</span>
-        </button>
-      `;
-    }
-
-    workflowChipsHtml += `
-      <button class="btn-new-workflow" onclick="openLeaksModal()" title="Radar de Filtraciones Antigravity" style="border: 1px solid rgba(0, 229, 255, 0.45); background: rgba(0, 229, 255, 0.08); color: #00e5ff; font-weight: 500;">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-        <span>Radar Filtraciones</span>
-        <span style="background: #00e5ff; color: #0c0a17; font-size: 0.65rem; font-weight: 700; padding: 1px 5px; border-radius: 6px; margin-inline-start: 4px;">NUEVO: Neon</span>
-      </button>
-      <button class="btn-new-workflow" onclick="handleCreateWorkflow()" title="${i18n.t('workflows.newWorkflow')}">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>${i18n.t('workflows.newWorkflow')}</span>
-      </button>
-    `;
-
-    const workflowBarHtml = `
-      <div class="workflow-bar" id="workflowBar">
-        ${workflowChipsHtml}
-      </div>
-    `;
-
-    // Status Filter Bar (All / Usable / Ineligible / Expired)
-    const ineligibleCount = accounts.filter(a => a.status === AccountStatus.INELIGIBLE).length;
-    const expiredCount = accounts.filter(a => a.status === AccountStatus.TOKEN_EXPIRED || a.status === AccountStatus.SCOPE_MISSING).length;
-    const usableCount = accounts.filter(a =>
-      a.status !== AccountStatus.INELIGIBLE
-      && a.status !== AccountStatus.TOKEN_EXPIRED
-      && a.status !== AccountStatus.SCOPE_MISSING
-      && a.status !== AccountStatus.ERROR
+    // Reconcile status filter if no expired accounts remain
+    const expiredCount = accounts.filter(
+      a => a.status === AccountStatus.TOKEN_EXPIRED || a.status === AccountStatus.SCOPE_MISSING
     ).length;
     if (this._statusFilter === 'expired' && expiredCount === 0) {
       this._statusFilter = 'all';
     }
-    const statusFilterBarHtml = accounts.length > 0 ? `
-      <div class="status-filter-bar" id="statusFilterBar">
-        <button type="button" class="status-filter-chip ${this._statusFilter === 'all' ? 'active' : ''}" data-status-filter="all" onclick="selectStatusFilter('all')">
-          <span>${i18n.t('accounts.statusFilter.all')}</span>
-          <span class="status-filter-count" id="statusCountAll">${totalAccounts}</span>
-        </button>
-        <button type="button" class="status-filter-chip filter-usable ${this._statusFilter === 'usable' ? 'active' : ''}" data-status-filter="usable" onclick="selectStatusFilter('usable')">
-          <span>${i18n.t('accounts.statusFilter.usable')}</span>
-          <span class="status-filter-count" id="statusCountUsable">${usableCount}</span>
-        </button>
-        <button type="button" class="status-filter-chip filter-ineligible ${this._statusFilter === 'ineligible' ? 'active' : ''}" data-status-filter="ineligible" onclick="selectStatusFilter('ineligible')">
-          <span>${i18n.t('accounts.statusFilter.ineligible')}</span>
-          <span class="status-filter-count" id="statusCountIneligible">${ineligibleCount}</span>
-        </button>
-        ${expiredCount > 0 ? `
-        <button type="button" class="status-filter-chip filter-expired ${this._statusFilter === 'expired' ? 'active' : ''}" data-status-filter="expired" onclick="selectStatusFilter('expired')">
-          <span>${i18n.t('accounts.statusFilter.expired')}</span>
-          <span class="status-filter-count" id="statusCountExpired">${expiredCount}</span>
-        </button>` : ''}
-      </div>
-    ` : '';
+    const sidebarControlsHtml = renderSidebarControlsHtml({
+      i18n,
+      accounts,
+      workflows: this._workflows,
+      activeWorkflowId,
+      statusFilter: this._statusFilter,
+      configSortBy: configSortBy || 'default',
+      configAutoRotate,
+      sortByLabel: getSortByLabel(configSortBy || 'default')
+    });
 
     const stylesHtml = getWebviewStyles();
     const modalsHtml = getModalsHtml({
@@ -2154,42 +2088,7 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
           </div>
         </div>
 
-        ${accounts.length > 0 ? `
-        <div class="search-container" id="searchContainer">
-          <input type="text" id="searchInput" class="search-input" placeholder="${i18n.t('accounts.searchPlaceholder')}" autocomplete="off" />
-          <button class="search-clear-btn" id="searchClearBtn" onclick="clearSearch()">
-            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-        <div class="toolbar-container">
-          <label class="toolbar-sort" for="sortSelect" style="position: relative;">
-            <span class="toolbar-label" id="sortLabelDisplay"><span class="toolbar-label-prefix">${i18n.t('webview.sortBy')}: </span><span class="toolbar-value" style="color: var(--text-primary); font-size: 0.78rem; font-weight: 500; text-transform: none; margin-inline-start: 4px;">${getSortByLabel(configSortBy || 'default')}</span></span>
-            <select id="sortSelect" onchange="handleSortChange()" style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none;">
-              <option value="default" ${configSortBy === 'default' ? 'selected' : ''}>${i18n.t('webview.sortDefault')}</option>
-              <option value="name-asc" ${configSortBy === 'name-asc' ? 'selected' : ''}>${i18n.t('webview.sortNameAsc')}</option>
-              <option value="name-desc" ${configSortBy === 'name-desc' ? 'selected' : ''}>${i18n.t('webview.sortNameDesc')}</option>
-              <option value="email-asc" ${configSortBy === 'email-asc' ? 'selected' : ''}>${i18n.t('webview.sortEmailAsc')}</option>
-              <option value="email-desc" ${configSortBy === 'email-desc' ? 'selected' : ''}>${i18n.t('webview.sortEmailDesc')}</option>
-              <option value="date-added" ${configSortBy === 'date-added' ? 'selected' : ''}>${i18n.t('webview.sortDateAdded')}</option>
-              <option value="quota" ${configSortBy === 'quota' ? 'selected' : ''}>${i18n.t('webview.sortQuota')}</option>
-              <option value="quota-regen" ${configSortBy === 'quota-regen' ? 'selected' : ''}>${i18n.t('webview.sortQuotaRegen')}</option>
-            </select>
-          </label>
-          <button type="button" class="toolbar-scan" onclick="handleRefresh()" title="${i18n.t('commands.refreshBalances.title')}">
-            <span class="toolbar-label" id="scanLabelDisplay">⚡ <span class="scan-text-long">${i18n.t('common.refresh')}</span><span class="scan-text-short" style="display: none;">${i18n.t('common.refresh')}</span></span>
-          </button>
-          <button type="button" class="toolbar-autoswitch-btn ${configAutoRotate ? 'active' : ''}" id="btnToggleAutoSwitch" onclick="sendMessage('toggleAutoSwitch')" title="${configAutoRotate ? i18n.t('settings.autoSwitchEnabled') : i18n.t('settings.autoSwitchDisabled')}">
-            <svg class="icon-svg" style="width:11px; height:11px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
-            <span class="autoswitch-btn-text">Auto: ${configAutoRotate ? 'ON' : 'OFF'}</span>
-          </button>
-          <button type="button" class="toolbar-bulk-btn" id="btnToggleBulk" onclick="toggleBulkSelectMode()" title="${i18n.t('workflows.bulkSelect')}">
-            <svg class="icon-svg" style="width:12px; height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-            <span class="bulk-btn-text">${i18n.t('workflows.bulkSelect')}</span>
-          </button>
-        </div>` : ''}
-
-        ${accounts.length > 0 || this._workflows.length > 0 ? workflowBarHtml : ''}
-        ${statusFilterBarHtml}
+        ${sidebarControlsHtml}
 
         <div id="accounts-list">
           <!-- Refresh Progress Banner -->
@@ -2273,54 +2172,6 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
   // ── Helper Methods for Preferred Model Resolution & Sorting ──
 
   /**
-   * Applies the exact same filtering/merging pipeline as the UI to extract the final model keys.
-   */
-  private extractFilteredModelKeys(balances: Record<string, any> | undefined): string[] {
-    if (!balances) return [];
-
-    const allModelEntries: Array<{ key: string, lowerKey: string, value: number, resetTime?: string }> = [];
-
-    for (const [k, rawV] of Object.entries(balances)) {
-      if (!k) continue;
-      const lowerKey = k.toLowerCase();
-      let value: number;
-      let resetTime: string | undefined;
-
-      if (typeof rawV === 'object' && rawV !== null && 'value' in rawV) {
-        const obj = rawV as any;
-        value = typeof obj.value === 'number' ? obj.value : Number(obj.value);
-        resetTime = obj.resetTime;
-      } else {
-        continue; // Skip credits
-      }
-      allModelEntries.push({ key: k, lowerKey, value, resetTime });
-    }
-
-    // Phase 1: Exclude by prefix (chat*, tap*, tab*)
-    const afterPrefixFilter = allModelEntries.filter(m => {
-      return !m.lowerKey.startsWith('chat')
-          && !m.lowerKey.startsWith('tap')
-          && !m.lowerKey.startsWith('tab');
-    });
-
-    // Phase 2: Exclude gemini-2.5
-    const afterGeminiFilter = afterPrefixFilter.filter(m => !m.lowerKey.includes('gemini-2.5'));
-
-    // Phase 3: Unconditional exclusion of "lite" models
-    const afterLiteFilter = afterGeminiFilter.filter(m => !m.lowerKey.match(/[-_\s]?lite$/i));
-
-    // Phase 4: Apply friendly names, filter out deprecated keys, and deduplicate by friendly name
-    const friendlyKeys = new Set<string>();
-    for (const entry of afterLiteFilter) {
-      const friendlyName = getFriendlyModelName(entry.key);
-      if (friendlyName) {
-        friendlyKeys.add(friendlyName);
-      }
-    }
-    return Array.from(friendlyKeys);
-  }
-
-  /**
    * Finds the newest Claude model key from a list of keys.
    */
   private findNewestClaudeKey(keys: string[]): string | undefined {
@@ -2367,20 +2218,11 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       || acc.status === AccountStatus.SCOPE_MISSING
       || acc.status === AccountStatus.INELIGIBLE;
 
-    /** Models the panel actually prints on the card (same filters as renderAccountCard). */
-    const isDisplayableModel = (key: string): boolean => {
-      const lower = key.toLowerCase();
-      if (lower.startsWith('chat') || lower.startsWith('tab') || lower.startsWith('tap')) return false;
-      if (lower.includes('gemini-2.5')) return false;
-      if (/[-_\s]?lite$/i.test(lower)) return false;
-      return !!getFriendlyModelName(key);
-    };
-
     /**
      * Percentage the card prints for that account: the preferred model's value.
      *
      * Sorting used to fall back to the best value among every other model, so an
-     * account whose preferred model sat at 0% — the one the chat refuses to use — was
+     * account whose preferred model sat at 0% -- the one the chat refuses to use -- was
      * ranked as if it had 100%, merely because some unrelated model still had quota.
      * The list then disagreed with the very number shown on each card.
      */
@@ -2395,11 +2237,10 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       }
 
       // No preferred model configured: use the best model the card would display.
+      const { processedModels } = parseAccountBalances(acc.balances);
       let best = 0;
-      for (const [k, rawV] of Object.entries(acc.balances)) {
-        if (!isDisplayableModel(k)) continue;
-        const val = typeof rawV === 'object' && rawV !== null ? Number((rawV as any).value) : Number(rawV);
-        if (!isNaN(val) && val > best) best = val;
+      for (const m of processedModels) {
+        if (!isNaN(m.value) && m.value > best) best = m.value;
       }
       return best;
     };
@@ -2434,11 +2275,10 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
       }
 
       // Fallback: soonest future renewal among the models the card displays.
+      const { processedModels } = parseAccountBalances(acc.balances);
       let min = Infinity;
-      for (const [k, rawV] of Object.entries(acc.balances)) {
-        if (!isDisplayableModel(k)) continue;
-        if (typeof rawV !== 'object' || rawV === null) continue;
-        const d = futureDelta((rawV as any).resetTime);
+      for (const m of processedModels) {
+        const d = futureDelta(m.resetTime);
         if (d !== null && d < min) min = d;
       }
       return min;

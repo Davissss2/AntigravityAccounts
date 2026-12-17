@@ -168,19 +168,23 @@ export class BalanceService {
         const mainData = dailyData || prodData;
         if (mainData) {
           const parsed = this.parseAvailableModels(mainData);
-          // If secondary source has any models not present in primary, merge them cleanly
+          // If secondary source has any models or metadata not present in primary, merge cleanly
           const secondary = dailyData ? prodData : null;
           if (secondary?.models) {
-            for (const [modelId, modelObj] of Object.entries<any>(secondary.models)) {
-              if (modelObj?.quotaInfo && !parsed.balances[modelId]) {
-                const raw = modelObj.quotaInfo.remainingFraction;
-                const fraction = typeof raw === 'number' ? raw : raw === undefined ? 0 : Number(raw);
-                if (!isNaN(fraction)) {
-                  parsed.balances[modelId] = {
-                    value: Math.round(fraction * 100),
-                    remainingFraction: fraction,
-                    resetTime: modelObj.quotaInfo.resetTime
-                  };
+            const secParsed = this.parseAvailableModels(secondary);
+            for (const [modelId, secEntry] of Object.entries<any>(secParsed.balances)) {
+              const existing = parsed.balances[modelId];
+              if (!existing) {
+                parsed.balances[modelId] = secEntry;
+              } else {
+                if (!existing.displayName && secEntry.displayName) {
+                  existing.displayName = secEntry.displayName;
+                }
+                if (!existing.isAgentModel && secEntry.isAgentModel) {
+                  existing.isAgentModel = true;
+                  if (existing.sortOrder === undefined && secEntry.sortOrder !== undefined) {
+                    existing.sortOrder = secEntry.sortOrder;
+                  }
                 }
               }
             }
@@ -332,6 +336,22 @@ export class BalanceService {
    */
   private parseAvailableModels(data: any): { balances: Record<string, any>; allExhausted: boolean } {
     const balances: Record<string, any> = {};
+    const agentOrderMap = new Map<string, number>();
+    let orderIdx = 0;
+    if (Array.isArray(data?.agentModelSorts)) {
+      for (const sort of data.agentModelSorts) {
+        if (!Array.isArray(sort?.groups)) continue;
+        for (const group of sort.groups) {
+          if (!Array.isArray(group?.modelIds)) continue;
+          for (const id of group.modelIds) {
+            if (typeof id === 'string' && !agentOrderMap.has(id)) {
+              agentOrderMap.set(id, orderIdx++);
+            }
+          }
+        }
+      }
+    }
+
     let metered = 0;
     let withQuota = 0;
 
@@ -344,13 +364,23 @@ export class BalanceService {
       if (isNaN(fraction)) continue;
 
       const value = Math.round(fraction * 100);
-      balances[modelId] = {
+      const displayName = typeof modelData?.displayName === 'string' ? modelData.displayName.trim() : '';
+      const isInternal = Boolean(modelData?.isInternal);
+      const sortOrder = agentOrderMap.get(modelId);
+      const entry: Record<string, any> = {
         value,
         remainingFraction: fraction,
         resetTime: quota.resetTime
       };
+      if (displayName) entry.displayName = displayName;
+      if (isInternal) entry.isInternal = true;
+      if (sortOrder !== undefined) {
+        entry.isAgentModel = true;
+        entry.sortOrder = sortOrder;
+      }
+      balances[modelId] = entry;
 
-      if (!this.isInternalModel(modelId)) {
+      if (!isInternal && !this.isInternalModel(modelId)) {
         metered++;
         if (value > 0) withQuota++;
       }

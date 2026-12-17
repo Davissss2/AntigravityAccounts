@@ -5,6 +5,20 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.85] - 2026-12-17
+
+### Mejorado y Arreglado
+- **Modelos reales desde `fetchAvailableModels`:**
+  - **`balance.service.ts`, `model.utils.ts`, `account-card-balances.utils.ts` y `status-bar.provider.ts`:** captura y conserva `displayName`, `isInternal`, `isAgentModel` y `sortOrder` (`agentModelSorts`) devueltos por Google PA, mostrando los nombres y modelos reales del selector del IDE en tarjetas, ajustes y barra de estado en lugar de listas hardcodeadas.
+  - **`model-catalog.constants.ts`:** soporte de respaldo para `gemini-4-argon`, `gemini-4-carbon`, `gemini-helium-medium`, `gemini-4-neon-*` y `gemini-4-hydrogen-*`.
+- **Cierre automatico del desplegable de modelos solucionado:**
+  - **`account.service.ts`:** `haveBalancesMeaningfullyChanged` ignora la deriva del `resetTime` deslizante en modelos al 100%, evitando re-renders completos cada 6-15 segundos cuando no cambia ninguna cuota real.
+  - **`webview.client.ts` y `accounts-webview.provider.ts`:** persistencia de desplegables abiertos (`expandedWrappers`) y posicion de scroll (`scrollY`) en `vscode.setState`, mas guardia `_isLeaksOpen` y cierre con tecla `Escape`.
+- **Radar de Filtraciones actualizado (`leaks-modal.template.ts`):**
+  - Integrado el analisis verificado de binarios: `gemini-helium-medium` (1 match en `language_server.exe`, `raw=0x4d715e8`, `RVA=0x4d721e8`, `VA=0x144d721e8`, `.rdata`), conteos de `gemini-4-neon` (7), `gemini-4-hydrogen` (7), `gemini-4-argon` (5), `gemini-4-carbon` (5) y 0 matches para `Gemini Helium` / `Titanium` / `Krypton` en `app.asar`, UI `main.js`, `agy-desktop-helper.exe` y `agy-desktop-rtc.exe`.
+- **UI del panel lateral reorganizada (`sidebar-controls.template.ts`, `sidebar-controls.styles.ts`, `leaks-modal.styles.ts`):**
+  - Rejilla 2x2 alineada para Orden, Auto-Switch, Seleccion y Leaks (eliminando el boton duplicado de Refresh y el chip duplicado `All` cuando no hay workflows), sin gradientes genericos ni ruido visual.
+
 ## [0.3.84] - 2026-12-15
 
 ### Mejorado

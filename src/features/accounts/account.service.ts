@@ -1388,7 +1388,7 @@ export class AccountService {
       const newBalances = balanceInfo.isDepleted
         ? balanceInfo.balances
         : this.mergeBalancesPreservingResetTime(oldBalances, balanceInfo.balances);
-      const hasChanged = JSON.stringify(oldBalances) !== JSON.stringify(newBalances)
+      const hasChanged = this.haveBalancesMeaningfullyChanged(oldBalances, newBalances)
         || account.status !== newStatus
         || account.ineligibleReason !== statusFields.ineligibleReason
         || (balanceInfo.plan !== AccountPlan.UNKNOWN && balanceInfo.plan !== account.plan);
@@ -1480,6 +1480,36 @@ export class AccountService {
     }
 
     return merged;
+  }
+
+  /**
+   * Ignores rolling resetTime drift on 100%-full models so background active polling
+   * does not trigger unnecessary full webview re-renders every 6-15 seconds.
+   */
+  private haveBalancesMeaningfullyChanged(
+    oldBalances: Record<string, any>,
+    newBalances: Record<string, any>
+  ): boolean {
+    const oldKeys = Object.keys(oldBalances);
+    const newKeys = Object.keys(newBalances);
+    if (oldKeys.length !== newKeys.length) return true;
+
+    for (const key of newKeys) {
+      if (!(key in oldBalances)) return true;
+      const oldV = oldBalances[key];
+      const newV = newBalances[key];
+      if (typeof oldV !== typeof newV) return true;
+      if (typeof newV !== 'object' || newV === null) {
+        if (oldV !== newV) return true;
+        continue;
+      }
+      if (oldV.value !== newV.value) return true;
+      if ((oldV.displayName || '') !== (newV.displayName || '')) return true;
+      if (Boolean(oldV.isAgentModel) !== Boolean(newV.isAgentModel)) return true;
+      if (newV.value < 100 && oldV.resetTime !== newV.resetTime) return true;
+    }
+
+    return false;
   }
 
   /**

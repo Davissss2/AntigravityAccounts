@@ -3,6 +3,9 @@
  * Contains all themes, layout, card styling, and responsive queries.
  */
 
+import { getSidebarControlsStyles } from './sidebar-controls.styles';
+import { getLeaksModalStyles } from './leaks-modal.styles';
+
 export function getWebviewStyles(): string {
   return `
           /* ── Default: Dark Purple (Original Antigravity Theme) ── */
@@ -2023,6 +2026,8 @@ export function getWebviewStyles(): string {
           .status-hidden {
             display: none !important;
           }
+          ${getSidebarControlsStyles()}
+          ${getLeaksModalStyles()}
         </style>
 
   `;

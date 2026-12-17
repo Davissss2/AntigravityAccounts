@@ -11,9 +11,10 @@ import { IAccountRepository } from '../../core/domain/repositories/account.repos
 import { I18nService } from '../../i18n/i18n.service';
 import { AccountStatus } from '../../core/domain/models/account.model';
 import { AccountService } from '../../features/accounts/account.service';
-import { getFriendlyModelName, getModelBalanceEntry } from '../../core/utils/model.utils';
+import { getModelBalanceEntry } from '../../core/utils/model.utils';
 import { isEmailMatch } from '../../core/utils/account.utils';
 import { ExtensionConfig } from '../../core/config/extension.config';
+import { parseAccountBalances } from '../webview/utils/account-card-balances.utils';
 
 export class StatusBarProvider implements vscode.Disposable {
   private statusBarItem: vscode.StatusBarItem;
@@ -64,8 +65,8 @@ export class StatusBarProvider implements vscode.Disposable {
     // Build the display text: e.g., 🔄 ahmed@gmail.com | 💰 150/100/20
     const displayName = activeAccount.alias || activeAccount.email.split('@')[0];
     
-    // Apply the same filtering/exclusion pipeline used in the main UI
-    const { models, credits } = this.filterBalances(activeAccount.balances);
+    // Apply the same real-model filtering pipeline used in the main UI
+    const { processedModels: models, creditBalances: credits } = parseAccountBalances(activeAccount.balances);
 
     const preferredModel = await this.accountRepo.getPreferredModel();
     let preferredEntry: { key: string; value: number; resetTime?: string } | null = null;
@@ -133,87 +134,6 @@ export class StatusBarProvider implements vscode.Disposable {
     }
 
     this.statusBarItem.show();
-  }
-
-  /**
-   * Applies the same filtering/merging pipeline used in the main webview UI.
-   * This ensures the status bar tooltip shows only the same models visible in the extension panel.
-   * 
-   * Pipeline phases:
-   *   1. Separate credits (plain numbers) from models (objects with 'value')
-   *   2. Exclude by prefix: chat*, tap*, tab*, gpt*
-   *   3. Exclude gemini-2.5
-   *   4. Strip -low/-high suffixes and deduplicate
-   *   5. Unconditional exclusion of "lite" models
-   *   6. Claude version merging (same balance → "claude-{version}-All")
-   */
-  private filterBalances(balances: Record<string, any> | undefined): {
-    models: Array<{ key: string; value: number; resetTime?: string }>;
-    credits: Array<{ key: string; value: number }>;
-  } {
-    if (!balances || Object.keys(balances).length === 0) {
-      return { models: [], credits: [] };
-    }
-
-    const credits: Array<{ key: string; value: number }> = [];
-    const allModelEntries: Array<{ key: string; lowerKey: string; value: number; resetTime?: string }> = [];
-
-    // ── Phase 0: Collect and categorize ──
-    for (const [k, rawV] of Object.entries(balances)) {
-      if (!k) continue;
-      const lowerKey = k.toLowerCase();
-
-      if (typeof rawV === 'object' && rawV !== null && 'value' in rawV) {
-        // Model entry (from fetchAvailableModels)
-        allModelEntries.push({ key: k, lowerKey, value: rawV.value, resetTime: rawV.resetTime });
-      } else {
-        // Credit entry (plain number)
-        const value = typeof rawV === 'number' ? rawV : Number(rawV);
-        if (value > 0) {
-          credits.push({ key: k, value });
-        }
-      }
-    }
-
-    // ── Phase 1: Exclude by prefix (chat*, tap*, tab*) ──
-    const afterPrefixFilter = allModelEntries.filter(m =>
-      !m.lowerKey.startsWith('chat')
-      && !m.lowerKey.startsWith('tap')
-      && !m.lowerKey.startsWith('tab')
-    );
-
-    // ── Phase 2: Exclude gemini-2.5 ──
-    const afterGeminiFilter = afterPrefixFilter.filter(m => !m.lowerKey.includes('gemini-2.5'));
-
-    // ── Phase 3: Unconditional exclusion of "lite" models ──
-    const afterLiteFilter = afterGeminiFilter.filter(m => !m.lowerKey.match(/[-_\s]?lite$/i));
-
-    // ── Phase 4: Apply friendly names, filter deprecated, and deduplicate by friendly name ──
-    const friendlyModelMap = new Map<string, { key: string; rawKey: string; value: number; resetTime?: string }>();
-    for (const m of afterLiteFilter) {
-      const friendlyName = getFriendlyModelName(m.key);
-      if (friendlyName) {
-        const existing = friendlyModelMap.get(friendlyName);
-        if (!existing) {
-          friendlyModelMap.set(friendlyName, { key: friendlyName, rawKey: m.key, value: m.value, resetTime: m.resetTime });
-        } else if (m.key.includes('tiered') && !existing.rawKey.includes('tiered')) {
-          friendlyModelMap.set(friendlyName, { key: friendlyName, rawKey: m.key, value: m.value, resetTime: m.resetTime });
-        }
-      }
-    }
-
-    const models = Array.from(friendlyModelMap.values()).map(({ key, value, resetTime }) => ({ key, value, resetTime }));
-    
-    models.sort((a, b) => {
-      const aCritical = a.value < 20;
-      const bCritical = b.value < 20;
-      if (aCritical && !bCritical) return 1;
-      if (!aCritical && bCritical) return -1;
-      if (a.value !== b.value) return b.value - a.value;
-      return 0;
-    });
-
-    return { models, credits };
   }
 
   /**

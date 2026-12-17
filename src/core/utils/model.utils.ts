@@ -26,11 +26,30 @@ export function normalizeModelKey(key: string): string {
   if (lower.includes('3.8-flash-tiered') || lower.includes('3.8-flash-high')) return '3.8 Flash (High)';
   if (lower.includes('3.8-flash-med')) return '3.8 Flash (Med)';
   if (lower.includes('3.8-flash-low')) return '3.8 Flash (Low)';
+  if (lower.includes('helium')) return 'Gemini Helium';
+  if (lower.includes('argon')) return 'Gemini 4 Argon';
+  if (lower.includes('carbon')) return 'Gemini 4 Carbon';
   if (lower.includes('hydrogen')) return 'Gemini 4 Hydrogen';
   if (lower.includes('neon')) return 'Gemini 4 Neon';
 
   const friendly = getFriendlyModelName(key);
   return friendly || key.trim();
+}
+
+/**
+ * Resolves the real display name for a model entry returned by fetchAvailableModels.
+ * Prefers the authoritative `displayName` reported by Google's API when present,
+ * falling back to friendly formatting for cached entries from older versions.
+ */
+export function resolveModelDisplayName(rawKey: string, rawEntry?: any): string | null {
+  if (!rawKey) return null;
+  if (rawEntry && typeof rawEntry === 'object') {
+    if (rawEntry.isInternal === true) return null;
+    if (typeof rawEntry.displayName === 'string' && rawEntry.displayName.trim()) {
+      return rawEntry.displayName.trim();
+    }
+  }
+  return getFriendlyModelName(rawKey);
 }
 
 export function getFriendlyModelName(key: string): string | null {
@@ -55,6 +74,9 @@ export function getFriendlyModelName(key: string): string | null {
   if (lower.includes('3.8-flash-tiered') || lower.includes('3.8-flash-high')) return '3.8 Flash (High)';
   if (lower.includes('3.8-flash-med')) return '3.8 Flash (Med)';
   if (lower.includes('3.8-flash-low')) return '3.8 Flash (Low)';
+  if (lower.includes('helium')) return 'Gemini Helium';
+  if (lower.includes('argon')) return 'Gemini 4 Argon';
+  if (lower.includes('carbon')) return 'Gemini 4 Carbon';
   if (lower.includes('hydrogen')) return 'Gemini 4 Hydrogen';
   if (lower.includes('neon')) return 'Gemini 4 Neon';
 
@@ -99,14 +121,27 @@ export function getModelBalanceEntry(
   const normalizedTarget = normalizeModelKey(targetKey).toLowerCase();
   const lowerTarget = targetKey.toLowerCase();
 
-  const candidates: Array<{ key: string; rawKey: string; value: number; resetTime?: string }> = [];
+  const candidates: Array<{
+    key: string;
+    rawKey: string;
+    displayName?: string;
+    isAgentModel?: boolean;
+    value: number;
+    resetTime?: string;
+  }> = [];
 
   for (const [k, v] of Object.entries(balances)) {
     if (!k) continue;
+    const rawDisplayName = (typeof v === 'object' && v !== null && typeof v.displayName === 'string')
+      ? v.displayName.trim()
+      : '';
+    const rawDisplayLower = rawDisplayName.toLowerCase();
     const friendlyName = getFriendlyModelName(k);
     const normalizedK = normalizeModelKey(k);
+    const resolvedLabel = rawDisplayName || friendlyName || normalizeModelKey(targetKey);
 
     if (
+      (rawDisplayLower && (rawDisplayLower === lowerTarget || rawDisplayLower === normalizedTarget || rawDisplayLower.includes(lowerTarget) || lowerTarget.includes(rawDisplayLower))) ||
       (friendlyName && friendlyName.toLowerCase() === normalizedTarget) ||
       (friendlyName && friendlyName.toLowerCase() === lowerTarget) ||
       normalizedK.toLowerCase() === normalizedTarget ||
@@ -123,8 +158,10 @@ export function getModelBalanceEntry(
         value = typeof v === 'number' ? v : Number(v);
       }
       candidates.push({
-        key: friendlyName || normalizeModelKey(targetKey),
+        key: resolvedLabel,
         rawKey: k,
+        displayName: rawDisplayName || undefined,
+        isAgentModel: Boolean(typeof v === 'object' && v !== null && v.isAgentModel),
         value: isNaN(value) ? 0 : value,
         resetTime
       });
@@ -132,9 +169,17 @@ export function getModelBalanceEntry(
   }
 
   if (candidates.length > 0) {
+    const exactDisplay = candidates.find(c => c.displayName && c.displayName.toLowerCase() === lowerTarget);
+    if (exactDisplay) {
+      return { key: exactDisplay.key, value: exactDisplay.value, resetTime: exactDisplay.resetTime };
+    }
     const exact = candidates.find(c => c.rawKey.toLowerCase() === lowerTarget);
     if (exact) {
       return { key: exact.key, value: exact.value, resetTime: exact.resetTime };
+    }
+    const agentExact = candidates.find(c => c.isAgentModel);
+    if (agentExact) {
+      return { key: agentExact.key, value: agentExact.value, resetTime: agentExact.resetTime };
     }
     const canonical = candidates.find(c => c.rawKey.includes('tiered'));
     if (canonical) {

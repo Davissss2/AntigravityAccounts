@@ -3,6 +3,8 @@
  * Settings dialog, immediate mode confirmation, and leak radar modal.
  */
 
+import { getLeaksModalHtml } from './leaks-modal.template';
+
 export interface ModalsTemplateOptions {
   i18n: any;
   configTheme: string;
@@ -252,52 +254,6 @@ export function getModalsHtml(opts: ModalsTemplateOptions): string {
           </div>
         </div>
 
-        <!-- Radar de Filtraciones Modal -->
-        <div id="leaksModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.65); z-index:1000; align-items:center; justify-content:center; backdrop-filter:blur(4px);">
-          <div class="modal-content" style="background:var(--surface-color); border:1px solid rgba(0,229,255,0.3); color:var(--text-primary); border-radius:12px; width:92%; max-width:440px; padding:20px; box-shadow:0 8px 32px rgba(0,229,255,0.15); max-height:85vh; overflow-y:auto;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--border-color); padding-bottom:10px;">
-              <div style="display:flex; align-items:center; gap:8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#00e5ff" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                <h3 style="margin:0; font-size:1.05rem; color:#00e5ff; font-weight:700;">Radar de Filtraciones</h3>
-              </div>
-              <button onclick="closeLeaksModal()" style="background:transparent; border:none; color:var(--text-secondary); cursor:pointer; font-size:1.2rem; line-height:1;">&times;</button>
-            </div>
-            
-            <div style="background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3); border-radius:8px; padding:12px; margin-bottom:14px;">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;">
-                <span style="font-size:0.95rem; font-weight:700; color:#fff;">Gemini 4 Neon</span>
-                <span style="background:rgba(34,197,94,0.2); color:#4ade80; font-size:0.68rem; font-weight:700; padding:2px 7px; border-radius:10px; border:1px solid rgba(34,197,94,0.4);">LANZAMIENTO OFICIAL</span>
-              </div>
-              <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:6px;">
-                <strong>Identificador de ruteo:</strong> <code style="background:rgba(0,0,0,0.3); color:#4ade80; padding:2px 5px; border-radius:4px;">gemini-pro-orchestrator-neon</code>
-              </div>
-              <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:6px;">
-                <strong>Estado:</strong> Oficialmente activo en inferencia y ruteo orquestado
-              </div>
-              <div style="font-size:0.78rem; color:var(--text-secondary); line-height:1.4;">
-                Modelo orquestador Pro para agentes. Gestiona planificacion compleja, coordinacion multi-agente y ejecucion de subagentes en paralelo. Disponible en el selector de modelos preferidos.
-              </div>
-            </div>
-
-            <div style="background:var(--surface-light); border:1px solid var(--border-color); border-radius:8px; padding:12px; margin-bottom:14px;">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:6px;">
-                <span style="font-size:0.95rem; font-weight:700; color:var(--text-primary);">Gemini 4 Hydrogen</span>
-                <span style="background:rgba(34,197,94,0.15); color:#4ade80; font-size:0.68rem; font-weight:700; padding:2px 7px; border-radius:10px; border:1px solid rgba(34,197,94,0.3);">ACTIVO EN STAGING</span>
-              </div>
-              <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:6px;">
-                <strong>Identificador de ruteo:</strong> <code style="background:rgba(0,0,0,0.3); color:var(--text-primary); padding:2px 5px; border-radius:4px;">gemini-4-hydrogen-sonar</code>
-              </div>
-              <div style="font-size:0.78rem; color:var(--text-secondary); line-height:1.4;">
-                Modelo de ejecucion ultra-rapida y alta eficiencia integrado para generacion de codigo y flujos reactivos. Seleccionable en el menu de modelos preferidos.
-              </div>
-            </div>
-
-            <div style="text-align:right;">
-              <button class="btn btn-primary" onclick="closeLeaksModal()" style="padding:6px 14px; font-size:0.8rem;">Entendido</button>
-            </div>
-          </div>
-        </div>
-
-
+        ${getLeaksModalHtml()}
   `;
 }

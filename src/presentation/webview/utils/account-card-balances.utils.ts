@@ -4,12 +4,18 @@
  */
 
 import { I18nService } from '../../../i18n';
-import { getFriendlyModelName, normalizeModelKey, getModelBalanceEntry } from '../../../core/utils/model.utils';
+import {
+  resolveModelDisplayName,
+  normalizeModelKey,
+  getModelBalanceEntry
+} from '../../../core/utils/model.utils';
 
 export interface ProcessedModel {
   key: string;
+  rawKey?: string;
   value: number;
   resetTime?: string;
+  sortOrder?: number;
 }
 
 export interface CreditBalance {
@@ -50,7 +56,16 @@ export function parseAccountBalances(balances?: Record<string, any>): {
   const creditBalances: CreditBalance[] = [];
   if (!balances) return { processedModels, creditBalances };
 
-  const allModelEntries: Array<{ key: string; lowerKey: string; value: number; resetTime?: string }> = [];
+  const allModelEntries: Array<{
+    key: string;
+    lowerKey: string;
+    value: number;
+    resetTime?: string;
+    displayName?: string;
+    isInternal?: boolean;
+    isAgentModel?: boolean;
+    sortOrder?: number;
+  }> = [];
 
   for (const [k, rawV] of Object.entries(balances)) {
     if (!k) continue;
@@ -58,11 +73,21 @@ export function parseAccountBalances(balances?: Record<string, any>): {
 
     let value: number;
     let resetTime: string | undefined;
+    let displayName: string | undefined;
+    let isInternal: boolean | undefined;
+    let isAgentModel: boolean | undefined;
+    let sortOrder: number | undefined;
 
     if (typeof rawV === 'object' && rawV !== null && 'value' in rawV) {
       const obj = rawV as any;
       value = typeof obj.value === 'number' ? obj.value : Number(obj.value);
       resetTime = obj.resetTime;
+      if (typeof obj.displayName === 'string' && obj.displayName.trim()) {
+        displayName = obj.displayName.trim();
+      }
+      if (obj.isInternal === true) isInternal = true;
+      if (obj.isAgentModel === true) isAgentModel = true;
+      if (typeof obj.sortOrder === 'number') sortOrder = obj.sortOrder;
     } else {
       value = typeof rawV === 'number' ? rawV : Number(rawV);
       if (value > 0) {
@@ -71,27 +96,55 @@ export function parseAccountBalances(balances?: Record<string, any>): {
       continue;
     }
 
-    allModelEntries.push({ key: k, lowerKey, value, resetTime });
+    allModelEntries.push({
+      key: k,
+      lowerKey,
+      value,
+      resetTime,
+      displayName,
+      isInternal,
+      isAgentModel,
+      sortOrder
+    });
   }
 
-  // Filter out chat, tap, tab, gemini-2.5 and lite models
-  const filtered = allModelEntries
-    .filter(m => !m.lowerKey.startsWith('chat') && !m.lowerKey.startsWith('tap') && !m.lowerKey.startsWith('tab'))
-    .filter(m => !m.lowerKey.includes('gemini-2.5'))
-    .filter(m => !m.lowerKey.match(/[-_\s]?lite$/i));
+  // Always exclude internal/tab/chat/tap models
+  const nonInternal = allModelEntries.filter(
+    m => !m.isInternal && !m.lowerKey.startsWith('chat') && !m.lowerKey.startsWith('tap') && !m.lowerKey.startsWith('tab')
+  );
 
-  const friendlyModelMap = new Map<string, ProcessedModel>();
+  // When fetchAvailableModels provided authoritative agentModelSorts, mirror the exact IDE model list.
+  // Otherwise (legacy cached balances), fall back to excluding gemini-2.5 and -lite variants.
+  const hasRealAgentList = nonInternal.some(m => m.isAgentModel);
+  const filtered = hasRealAgentList
+    ? nonInternal.filter(m => m.isAgentModel)
+    : nonInternal
+        .filter(m => !m.lowerKey.includes('gemini-2.5'))
+        .filter(m => !m.lowerKey.match(/[-_\s]?lite$/i));
+
+  const displayModelMap = new Map<string, ProcessedModel & { isAgentModel?: boolean }>();
   for (const entry of filtered) {
-    const friendlyName = getFriendlyModelName(entry.key);
-    if (friendlyName) {
-      const existing = friendlyModelMap.get(friendlyName);
-      if (!existing || (entry.key.includes('tiered') && !existing.key.includes('tiered'))) {
-        friendlyModelMap.set(friendlyName, { key: friendlyName, value: entry.value, resetTime: entry.resetTime });
-      }
+    const label = resolveModelDisplayName(entry.key, entry);
+    if (!label) continue;
+    const existing = displayModelMap.get(label);
+    const shouldReplace = !existing
+      || (entry.isAgentModel && !existing.isAgentModel)
+      || (entry.key.includes('tiered') && !(existing.rawKey || '').includes('tiered'));
+    if (shouldReplace) {
+      displayModelMap.set(label, {
+        key: label,
+        rawKey: entry.key,
+        value: entry.value,
+        resetTime: entry.resetTime,
+        sortOrder: entry.sortOrder,
+        isAgentModel: entry.isAgentModel
+      });
     }
   }
 
-  const resultModels = Array.from(friendlyModelMap.values());
+  const resultModels: ProcessedModel[] = Array.from(displayModelMap.values()).map(
+    ({ key, rawKey, value, resetTime, sortOrder }) => ({ key, rawKey, value, resetTime, sortOrder })
+  );
   resultModels.sort((a, b) => {
     const aCritical = a.value < 20;
     const bCritical = b.value < 20;
@@ -104,9 +157,12 @@ export function parseAccountBalances(balances?: Record<string, any>): {
       if (timeA && timeB && timeA !== timeB) return timeA - timeB;
       return a.value - b.value;
     }
+    if (a.sortOrder !== undefined && b.sortOrder !== undefined && a.sortOrder !== b.sortOrder) {
+      return a.sortOrder - b.sortOrder;
+    }
     if (a.value !== b.value) return b.value - a.value;
     if (timeA && timeB) return timeA - timeB;
-    return 0;
+    return a.key.localeCompare(b.key);
   });
 
   return { processedModels: resultModels, creditBalances };
