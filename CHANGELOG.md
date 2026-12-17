@@ -5,6 +5,13 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.86] - 2026-12-17
+
+### Arreglado
+- **Modelos agrupados sin variantes de effort y sin ocultar modelos Gemini:**
+  - **`model.utils.ts` y `model-catalog.constants.ts`:** `stripModelEffort()` elimina sufijos `(Low)`, `(Medium)`, `(High)`, `(Med)`, `(Thinking)` y `(Tiered)` para que cada modelo aparezca una sola vez (ej. `Claude Opus 5.5`, `Claude Sonnet 5.5`, `Gemini 3.8 Flash`, `Gemini 4 Hydrogen`, `Nano Banana 3`) sin triplicar filas.
+  - **`account-card-balances.utils.ts`:** mantiene todos los modelos reales no internos de `fetchAvailableModels` (Gemini + Claude + GPT) sin recortar a los que solo aparecen en `agentModelSorts`, filtrando `Lite` tambien por `displayName`.
+
 ## [0.3.85] - 2026-12-17
 
 ### Mejorado y Arreglado

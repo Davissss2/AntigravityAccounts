@@ -11,9 +11,24 @@ import {
   EXACT_MODEL_MAP
 } from '../constants/model-catalog.constants';
 
+const EFFORT_SUFFIX_RE = /\s*\((?:extra[\s-]*low|minimal|low|med(?:ium)?|high|max|thinking|tiered)\)\s*$/i;
+
+/**
+ * Strips reasoning/effort suffixes such as "(Low)", "(Medium)", "(High)", "(Thinking)"
+ * so variants sharing the same model quota collapse into one clean model entry.
+ */
+export function stripModelEffort(name: string): string {
+  if (!name) return '';
+  let cleaned = name.trim();
+  while (EFFORT_SUFFIX_RE.test(cleaned)) {
+    cleaned = cleaned.replace(EFFORT_SUFFIX_RE, '').trim();
+  }
+  return cleaned;
+}
+
 export function normalizeModelKey(key: string): string {
   if (!key) return '';
-  let lower = key.toLowerCase().trim();
+  let lower = stripModelEffort(key).toLowerCase().trim();
   if (lower.startsWith('models/')) {
     lower = lower.substring('models/'.length);
   }
@@ -23,9 +38,7 @@ export function normalizeModelKey(key: string): string {
   }
 
   // Substring checks for Gemini variants
-  if (lower.includes('3.8-flash-tiered') || lower.includes('3.8-flash-high')) return '3.8 Flash (High)';
-  if (lower.includes('3.8-flash-med')) return '3.8 Flash (Med)';
-  if (lower.includes('3.8-flash-low')) return '3.8 Flash (Low)';
+  if (lower.includes('3.8-flash') || lower.includes('3.8 flash')) return 'Gemini 3.8 Flash';
   if (lower.includes('helium')) return 'Gemini Helium';
   if (lower.includes('argon')) return 'Gemini 4 Argon';
   if (lower.includes('carbon')) return 'Gemini 4 Carbon';
@@ -33,20 +46,31 @@ export function normalizeModelKey(key: string): string {
   if (lower.includes('neon')) return 'Gemini 4 Neon';
 
   const friendly = getFriendlyModelName(key);
-  return friendly || key.trim();
+  return friendly || stripModelEffort(key);
 }
 
 /**
- * Resolves the real display name for a model entry returned by fetchAvailableModels.
- * Prefers the authoritative `displayName` reported by Google's API when present,
- * falling back to friendly formatting for cached entries from older versions.
+ * Resolves the real display name for a model entry returned by fetchAvailableModels,
+ * stripping effort/thinking qualifiers so each model appears once without duplicate rows.
  */
 export function resolveModelDisplayName(rawKey: string, rawEntry?: any): string | null {
   if (!rawKey) return null;
+  let lower = rawKey.toLowerCase().trim();
+  if (lower.startsWith('models/')) {
+    lower = lower.substring('models/'.length);
+  }
+  if (EXCLUDED_MODEL_PREFIXES.some(prefix => lower.startsWith(prefix))) {
+    return null;
+  }
+  if (EXCLUDED_MODEL_SUBSTRINGS.some(sub => lower.includes(sub))) {
+    return null;
+  }
   if (rawEntry && typeof rawEntry === 'object') {
     if (rawEntry.isInternal === true) return null;
     if (typeof rawEntry.displayName === 'string' && rawEntry.displayName.trim()) {
-      return rawEntry.displayName.trim();
+      const cleaned = stripModelEffort(rawEntry.displayName);
+      if (/\blite\b/i.test(cleaned)) return null;
+      return cleaned || null;
     }
   }
   return getFriendlyModelName(rawKey);
@@ -71,9 +95,7 @@ export function getFriendlyModelName(key: string): string | null {
     return EXACT_MODEL_MAP[lower];
   }
 
-  if (lower.includes('3.8-flash-tiered') || lower.includes('3.8-flash-high')) return '3.8 Flash (High)';
-  if (lower.includes('3.8-flash-med')) return '3.8 Flash (Med)';
-  if (lower.includes('3.8-flash-low')) return '3.8 Flash (Low)';
+  if (lower.includes('3.8-flash') || lower.includes('3.8 flash')) return 'Gemini 3.8 Flash';
   if (lower.includes('helium')) return 'Gemini Helium';
   if (lower.includes('argon')) return 'Gemini 4 Argon';
   if (lower.includes('carbon')) return 'Gemini 4 Carbon';
@@ -81,31 +103,40 @@ export function getFriendlyModelName(key: string): string | null {
   if (lower.includes('neon')) return 'Gemini 4 Neon';
 
   // Dynamic Claude version formatting
-  if (lower.includes('sonnet') && (lower.includes('5-5') || lower.includes('5.5'))) return 'Sonnet 5.5';
-  if (lower.includes('opus') && (lower.includes('5-5') || lower.includes('5.5'))) return 'Opus 5.5';
-  if (lower.includes('sonnet') && (lower.includes('4-6') || lower.includes('4.6'))) return 'Sonnet 4.6';
-  if (lower.includes('opus') && (lower.includes('4-6') || lower.includes('4.6'))) return 'Opus 4.6';
-  if (lower.includes('sonnet') && (lower.includes('3-5') || lower.includes('3.5'))) return 'Sonnet 3.5';
-  if (lower.includes('opus') && (lower.includes('3-5') || lower.includes('3.5'))) return 'Opus 3.5';
+  if (lower.includes('sonnet') && (lower.includes('5-5') || lower.includes('5.5'))) return 'Claude Sonnet 5.5';
+  if (lower.includes('opus') && (lower.includes('5-5') || lower.includes('5.5'))) return 'Claude Opus 5.5';
+  if (lower.includes('sonnet') && (lower.includes('4-6') || lower.includes('4.6'))) return 'Claude Sonnet 4.6';
+  if (lower.includes('opus') && (lower.includes('4-6') || lower.includes('4.6'))) return 'Claude Opus 4.6';
+  if (lower.includes('sonnet') && (lower.includes('3-5') || lower.includes('3.5'))) return 'Claude Sonnet 3.5';
+  if (lower.includes('opus') && (lower.includes('3-5') || lower.includes('3.5'))) return 'Claude Opus 3.5';
 
   if (lower.startsWith('claude-sonnet-')) {
-    const version = lower.replace('claude-sonnet-', '').replace(/-/g, '.');
-    return `Sonnet ${version}`;
+    const version = lower
+      .replace('claude-sonnet-', '')
+      .replace(/-(?:extra-low|minimal|low|medium|med|high|max|thinking)$/i, '')
+      .replace(/-/g, '.');
+    return `Claude Sonnet ${version}`;
   }
   if (lower.startsWith('claude-opus-')) {
-    const version = lower.replace('claude-opus-', '').replace('-thinking', '').replace(/-/g, '.');
-    return `Opus ${version}`;
+    const version = lower
+      .replace('claude-opus-', '')
+      .replace(/-(?:extra-low|minimal|low|medium|med|high|max|thinking)$/i, '')
+      .replace(/-/g, '.');
+    return `Claude Opus ${version}`;
   }
   if (lower.startsWith('claude-') && lower.endsWith('-all')) {
     const version = lower.replace('claude-', '').replace('-all', '').replace(/-/g, '.');
     return `Claude ${version}`;
   }
 
-  // Fallback: title-case words
-  return key
-    .split(/[-_\s]+/)
-    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
+  // Fallback: title-case words without trailing effort token
+  const baseKey = key.replace(/-(?:extra-low|minimal|low|medium|med|high|max|thinking|tiered)$/i, '');
+  return stripModelEffort(
+    baseKey
+      .split(/[-_\s]+/)
+      .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(' ')
+  );
 }
 
 export function getModelBalanceValue(balances: Record<string, any> | undefined, targetKey: string): number {
@@ -133,7 +164,7 @@ export function getModelBalanceEntry(
   for (const [k, v] of Object.entries(balances)) {
     if (!k) continue;
     const rawDisplayName = (typeof v === 'object' && v !== null && typeof v.displayName === 'string')
-      ? v.displayName.trim()
+      ? stripModelEffort(v.displayName)
       : '';
     const rawDisplayLower = rawDisplayName.toLowerCase();
     const friendlyName = getFriendlyModelName(k);

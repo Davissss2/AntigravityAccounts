@@ -108,19 +108,12 @@ export function parseAccountBalances(balances?: Record<string, any>): {
     });
   }
 
-  // Always exclude internal/tab/chat/tap models
-  const nonInternal = allModelEntries.filter(
-    m => !m.isInternal && !m.lowerKey.startsWith('chat') && !m.lowerKey.startsWith('tap') && !m.lowerKey.startsWith('tab')
-  );
-
-  // When fetchAvailableModels provided authoritative agentModelSorts, mirror the exact IDE model list.
-  // Otherwise (legacy cached balances), fall back to excluding gemini-2.5 and -lite variants.
-  const hasRealAgentList = nonInternal.some(m => m.isAgentModel);
-  const filtered = hasRealAgentList
-    ? nonInternal.filter(m => m.isAgentModel)
-    : nonInternal
-        .filter(m => !m.lowerKey.includes('gemini-2.5'))
-        .filter(m => !m.lowerKey.match(/[-_\s]?lite$/i));
+  // Exclude internal, deprecated (gemini-2.5), and lite variants while keeping all real user-facing models
+  // (both agentModelSorts entries like Claude 5.5 and real Gemini models returned in fetchAvailableModels).
+  const filtered = allModelEntries
+    .filter(m => !m.isInternal && !m.lowerKey.startsWith('chat') && !m.lowerKey.startsWith('tap') && !m.lowerKey.startsWith('tab'))
+    .filter(m => !m.lowerKey.includes('gemini-2.5'))
+    .filter(m => !m.lowerKey.match(/[-_\s]?lite$/i) && !(m.displayName && /\blite\b/i.test(m.displayName)));
 
   const displayModelMap = new Map<string, ProcessedModel & { isAgentModel?: boolean }>();
   for (const entry of filtered) {
@@ -128,8 +121,13 @@ export function parseAccountBalances(balances?: Record<string, any>): {
     if (!label) continue;
     const existing = displayModelMap.get(label);
     const shouldReplace = !existing
+      || (entry.key.includes('tiered') && !(existing.rawKey || '').includes('tiered'))
       || (entry.isAgentModel && !existing.isAgentModel)
-      || (entry.key.includes('tiered') && !(existing.rawKey || '').includes('tiered'));
+      || (
+        entry.sortOrder !== undefined
+        && existing.sortOrder !== undefined
+        && entry.sortOrder < existing.sortOrder
+      );
     if (shouldReplace) {
       displayModelMap.set(label, {
         key: label,
