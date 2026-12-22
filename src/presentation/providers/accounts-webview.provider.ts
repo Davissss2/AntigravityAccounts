@@ -34,37 +34,13 @@ import {
   handleBulkDeleteAccounts,
   handleBulkToggleIneligible,
 } from '../webview/handlers/workflow-actions.handler';
-
-/** Shape of an individual account inside the backup */
-interface ExportedAccount {
-  email: string;
-  account: Account;
-  tokens: AccountTokens;
-  deviceProfile: DeviceProfile | null;
-}
-
-/** Inner payload (the data that gets encrypted) */
-interface ExportPayload {
-  _format: 'antigravity-hub-backup';
-  _version: 2;
-  exportedAt: string;
-  accounts: ExportedAccount[];
-}
-
-/** Outer envelope written to the file (v2 = encrypted) */
-interface EncryptedEnvelope {
-  _format: 'antigravity-hub-backup';
-  _version: 2;
-  encrypted: string; // AES-256-GCM ciphertext (salt:iv:authTag:data)
-}
-
-/** Legacy v1 format (unencrypted, for backward compatibility) */
-interface LegacyExportPayload {
-  _format: 'antigravity-hub-backup';
-  _version: 1;
-  exportedAt: string;
-  accounts: ExportedAccount[];
-}
+import {
+  ExportedAccount,
+  ExportPayload,
+  EncryptedEnvelope,
+  handleImportInteractive,
+  handleImportTokens,
+} from '../webview/handlers/account-import.handler';
 
 export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'antigravity-account.accountsView';
@@ -1510,222 +1486,29 @@ export class AccountsWebviewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  // ─── Import Handler ──────────────────────────────────────────────────────
+  // ─── Import Handlers ─────────────────────────────────────────────────────
+
+  private buildImportDeps() {
+    return {
+      accountRepo: this.accountRepo,
+      accountService: this.accountService,
+      postLoading: (text: string | null) => {
+        if (text) {
+          this._view?.webview.postMessage({ command: 'showLoading', text });
+        } else {
+          this._view?.webview.postMessage({ command: 'hideLoading' });
+        }
+      },
+      refreshUi: () => this.refresh(),
+    };
+  }
 
   private async handleImport(): Promise<void> {
-    const logger = Logger.getInstance();
-    const i18n = I18nService.getInstance();
-    try {
-      const fileUris = await vscode.window.showOpenDialog({
-        canSelectMany: false,
-        filters: { 'JSON Files': ['json'] },
-        title: i18n.t('accounts.selectBackup'),
-      });
+    await handleImportInteractive(this.buildImportDeps());
+  }
 
-      if (!fileUris || fileUris.length === 0) return;
-
-      this._view?.webview.postMessage({ command: 'showLoading', text: i18n.t('accounts.verifyingFile') });
-
-      const fs = require('fs');
-      const rawContent = fs.readFileSync(fileUris[0].fsPath, 'utf-8');
-
-      // ── Detect format and decode ──
-      let payload: ExportPayload;
-
-      try {
-        // Try parsing as JSON first (v2 encrypted envelope or raw JSON)
-        const parsed = JSON.parse(rawContent);
-
-        if (parsed._format === 'antigravity-hub-backup' && parsed._version === 2 && parsed.encrypted) {
-          // ── v2 Encrypted format ──
-          const password = await vscode.window.showInputBox({
-            prompt: i18n.t('accounts.importPasswordPrompt'),
-            password: true,
-            placeHolder: i18n.t('accounts.importPasswordPlaceholder'),
-          });
-
-          if (!password) {
-            this._view?.webview.postMessage({ command: 'hideLoading' });
-            return; // User cancelled
-          }
-
-          try {
-            const decrypted = CryptoUtils.decryptWithPassword(parsed.encrypted, password);
-            payload = JSON.parse(decrypted);
-          } catch {
-            this._view?.webview.postMessage({ command: 'hideLoading' });
-            vscode.window.showErrorMessage(i18n.t('accounts.wrongPassword'));
-            return;
-          }
-        } else if (parsed._format === 'antigravity-hub-backup' && parsed._version === 1) {
-          // ── v1 Legacy unencrypted (already parsed as JSON) ──
-          vscode.window.showWarningMessage(i18n.t('accounts.legacyFormatWarning'));
-          payload = parsed as ExportPayload;
-          // Override version for internal consistency
-          (payload as any)._version = 2;
-        } else {
-          throw new Error('Unknown format');
-        }
-      } catch (jsonError) {
-        // ── Fallback: Try legacy Base64 decode (v1 oldest format) ──
-        try {
-          const jsonStr = Buffer.from(rawContent, 'base64').toString('utf-8');
-          const legacyPayload = JSON.parse(jsonStr) as LegacyExportPayload;
-
-          if (legacyPayload._format === 'antigravity-hub-backup' && legacyPayload._version === 1) {
-            vscode.window.showWarningMessage(i18n.t('accounts.legacyFormatWarning'));
-            payload = legacyPayload as unknown as ExportPayload;
-          } else {
-            this._view?.webview.postMessage({ command: 'hideLoading' });
-            vscode.window.showErrorMessage(i18n.t('accounts.invalidFile'));
-            return;
-          }
-        } catch {
-          this._view?.webview.postMessage({ command: 'hideLoading' });
-          vscode.window.showErrorMessage(i18n.t('accounts.invalidFile'));
-          return;
-        }
-      }
-
-      // ── Validate structure ──
-      if (
-        payload._format !== 'antigravity-hub-backup' ||
-        !Array.isArray(payload.accounts) ||
-        payload.accounts.length === 0
-      ) {
-        this._view?.webview.postMessage({ command: 'hideLoading' });
-        vscode.window.showErrorMessage(i18n.t('accounts.noBackupData'));
-        return;
-      }
-
-      // Validate each account has required fields
-      for (const entry of payload.accounts) {
-        if (
-          !entry.email ||
-          !entry.account ||
-          !entry.tokens ||
-          !entry.tokens.accessToken ||
-          !entry.tokens.refreshToken
-        ) {
-          this._view?.webview.postMessage({ command: 'hideLoading' });
-          vscode.window.showErrorMessage(i18n.t('accounts.incompleteAccount', { email: entry.email || i18n.t('webview.unspecified') }));
-          return;
-        }
-      }
-
-      this._view?.webview.postMessage({ command: 'hideLoading' });
-
-      // ── Step: Ask user which workflow to import these accounts into ──
-      const existingWorkflows = await this.accountRepo.getWorkflows();
-      const localWfIds = new Set(existingWorkflows.map(w => w.id));
-      const backupHasKnownWorkflows = payload.accounts.some(
-        entry => !!entry.account.workflow && localWfIds.has(entry.account.workflow)
-      );
-
-      const importChoice = await pickImportWorkflowTarget(
-        this.accountRepo,
-        payload.accounts.length,
-        backupHasKnownWorkflows
-      );
-      if (!importChoice) {
-        return; // User cancelled import
-      }
-
-      const targetWorkflowId = importChoice.mode === 'workflow'
-        ? importChoice.workflowId
-        : undefined;
-
-      this._view?.webview.postMessage({ command: 'showLoading', text: i18n.t('accounts.importingAccounts') });
-
-      // Get existing accounts to check for duplicates (case-insensitive)
-      const existingAccounts = await this.accountRepo.getAllAccounts();
-      const existingByEmail = new Map(existingAccounts.map(a => [a.email.toLowerCase(), a]));
-
-      let importedCount = 0;
-      let skippedCount = 0;
-      let movedExistingCount = 0;
-
-      for (const entry of payload.accounts) {
-        const existingMatch = existingByEmail.get(entry.email.toLowerCase());
-        if (existingMatch) {
-          if (importChoice.mode === 'workflow' && targetWorkflowId && existingMatch.workflow !== targetWorkflowId) {
-            await this.accountRepo.updateAccount(existingMatch.email, { workflow: targetWorkflowId });
-            movedExistingCount++;
-            logger.info(`Import: Assigned existing account ${existingMatch.email} to workflow ${targetWorkflowId}.`);
-          } else {
-            logger.info(`Import: Skipping ${entry.email} (already exists).`);
-            skippedCount++;
-          }
-          continue;
-        }
-
-        const finalWorkflow = importChoice.mode === 'keep'
-          ? (entry.account.workflow && localWfIds.has(entry.account.workflow) ? entry.account.workflow : undefined)
-          : targetWorkflowId;
-
-        // Save the account
-        await this.accountRepo.saveAccount({
-          email: entry.account.email,
-          name: entry.account.name,
-          avatarUrl: entry.account.avatarUrl,
-          projectId: entry.account.projectId,
-          accessToken: entry.tokens.accessToken,
-          refreshToken: entry.tokens.refreshToken,
-          expiresAt: entry.tokens.expiresAt,
-          workflow: finalWorkflow,
-        });
-
-        // Restore balances and other metadata
-        await this.accountRepo.updateAccount(entry.email, {
-          balances: entry.account.balances || {},
-          plan: entry.account.plan,
-          planLabel: entry.account.planLabel,
-          status: entry.account.status,
-          alias: entry.account.alias,
-          hasDeviceProfile: !!entry.deviceProfile,
-          workflow: finalWorkflow,
-        });
-
-        // Restore device profile if available
-        if (entry.deviceProfile) {
-          await this.accountRepo.storeDeviceProfile(entry.email, entry.deviceProfile);
-        }
-
-        importedCount++;
-        logger.info(`Import: Added ${entry.email}.`);
-      }
-
-      if (targetWorkflowId) {
-        await this.accountRepo.setActiveWorkflowId(targetWorkflowId);
-      }
-
-      this._view?.webview.postMessage({ command: 'hideLoading' });
-
-      // Build result message
-      let msg = i18n.t('accounts.importSuccess', { count: importedCount });
-      if (movedExistingCount > 0) {
-        msg += i18n.t('workflows.importMovedExisting', { count: movedExistingCount });
-      }
-      if (skippedCount > 0) {
-        msg += i18n.t('accounts.importSkipped', { count: skippedCount });
-      }
-      vscode.window.showInformationMessage(msg);
-
-      // Refresh UI
-      this.accountService.emitAccountsChanged();
-      this.refresh();
-
-      // Silently refresh balances for imported accounts
-      if (importedCount > 0) {
-        logger.info('Starting silent balance refresh for imported accounts...');
-        this.accountService.refreshBalancesWorkflow(false).catch(() => {});
-      }
-
-    } catch (error: any) {
-      this._view?.webview.postMessage({ command: 'hideLoading' });
-      logger.error('Import failed', error);
-      vscode.window.showErrorMessage(i18n.t('accounts.importFailed', { error: error.message }));
-    }
+  public async importTokens(): Promise<void> {
+    await handleImportTokens(this.buildImportDeps());
   }
 
   /**

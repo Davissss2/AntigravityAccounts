@@ -704,6 +704,12 @@ function registerCommands(
   );
 
   disposables.push(
+    vscode.commands.registerCommand('antigravity-account.importTokens', async () => {
+      await accountsProvider.importTokens();
+    })
+  );
+
+  disposables.push(
     vscode.commands.registerCommand('antigravity-account.getConfig', () => {
       return api.getConfig();
     })

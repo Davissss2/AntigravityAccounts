@@ -5,6 +5,14 @@ All notable changes to the "Antigravity Hub" extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.87] - 2026-12-22
+
+### Anadido
+- **Importacion universal de cuentas mediante Refresh Tokens (`.json` / `.csv` / `.txt` o pegado directo):**
+  - **`token-list.parser.ts`:** parser estandar de tokens OAuth de Google compatible con arrays JSON (`[{ email?, refresh_token, alias?, project_id? }]`), wrappers `{ accounts: [...] }` / `{ tokens: [...] }`, archivos CSV/TSV (`email,refresh_token,alias`) y listas planas de `refresh_token` (`1//...`), con deduplicacion automatica.
+  - **`account-import.handler.ts`, `account-backup.parser.ts` y `account-import.persistence.ts`:** flujo de importacion modularizado (SRP <= 300 lineas) que resuelve email/perfil automaticamente contra Google OAuth cuando solo se aporta `refresh_token`, genera un `DeviceProfile` aislado por cuenta y soporta asignacion a workflows y refresco en segundo plano.
+  - **`extension.ts`, `package.json` y locales (10 idiomas):** nuevo comando `Antigravity Account: Import Refresh Tokens (JSON / CSV / TXT)` (`antigravity-account.importTokens`) y menu de origen en el boton de importacion.
+
 ## [0.3.86] - 2026-12-17
 
 ### Arreglado

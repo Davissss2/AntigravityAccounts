@@ -246,7 +246,7 @@ export class AuthService {
   /**
    * Fetches the user's profile information from Google.
    */
-  private async fetchUserProfile(accessToken: string): Promise<UserProfile> {
+  public async fetchUserProfile(accessToken: string): Promise<UserProfile> {
     try {
       const response = await fetch(OAUTH.USERINFO_URL, {
         headers: {
